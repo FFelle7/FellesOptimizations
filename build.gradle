@@ -8,6 +8,17 @@ base { archivesName = 'FellesOptimizations' }
 
 repositories { mavenCentral() }
 
+sourceSets {
+    smoke {
+        compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+        runtimeClasspath += sourceSets.main.output + sourceSets.main.runtimeClasspath
+    }
+}
+configurations {
+    smokeImplementation.extendsFrom implementation
+    smokeRuntimeOnly.extendsFrom runtimeOnly
+}
+
 dependencies {
     minecraft 'com.mojang:minecraft:26.3'
     implementation 'net.fabricmc:fabric-loader:0.20.1'
@@ -15,6 +26,38 @@ dependencies {
     // Sodium (the build Lunar uses): compiled against for the options page, run in dev; never bundled.
     compileOnly files('libs/sodium-fabric-0.9.2+mc26.3.jar')
     localRuntime files('libs/sodium-fabric-0.9.2+mc26.3.jar')
+}
+
+loom {
+    mods {
+        fellesoptimizations { sourceSet sourceSets.main }
+        fellesoptimizations_smoke { sourceSet sourceSets.smoke }
+    }
+    runs {
+        // Automated dev-client check: ./gradlew runSmokeClient (see src/smoke).
+        smokeClient {
+            client()
+            source sourceSets.smoke
+            runDir 'run-smoke'
+            vmArg '-Dfellesoptimizations.smoke=true'
+            vmArg '-Xmx4G'
+            programArg '--width=1280'
+            programArg '--height=720'
+        }
+        // Same check with the rest of the Lunar mod list: put the FellesVisuals and FakeHax jars (plus FakeHax's
+        // Cloth Config and YACL) in run/mods, then ./gradlew runFullStackSmokeClient.
+        fullStackSmokeClient {
+            client()
+            source sourceSets.smoke
+            runDir 'run'
+            vmArg '-Dfellesoptimizations.smoke=true'
+            // FellesVisuals' AFK film would take over the camera during the timed checks.
+            vmArg '-Dfellesvisuals.afk.off=true'
+            vmArg '-Xmx4G'
+            programArg '--width=1280'
+            programArg '--height=720'
+        }
+    }
 }
 
 java {
@@ -31,4 +74,25 @@ jar {
     from('LICENSE') { rename { "${it}_FellesOptimizations" } }
     from('COPYING') { rename { "${it}_FellesOptimizations" } }
     from('THIRD_PARTY.md')
+}
+
+// Regression tests use a dependency-free executable harness rather than JUnit (same pattern as FellesVisuals).
+tasks.named('test') { enabled = false }
+[
+    coreTest: 'dev.felle.optimizations.core.CoreTests',
+    occlusionVolumeTest: 'dev.felle.optimizations.visibility.OcclusionVolumeTests',
+    raycastTest: 'dev.felle.optimizations.visibility.RaycastTests',
+    hysteresisTest: 'dev.felle.optimizations.visibility.HysteresisTests',
+    diagnosticsTest: 'dev.felle.optimizations.diag.DiagTests'
+].each { taskName, entryPoint ->
+    tasks.register(taskName, JavaExec) {
+        group = 'verification'
+        dependsOn testClasses
+        classpath = sourceSets.test.runtimeClasspath
+        mainClass = entryPoint
+        enableAssertions = true
+        systemProperty 'java.io.tmpdir', layout.buildDirectory.dir('tmp/tests').get().asFile.absolutePath
+        doFirst { layout.buildDirectory.dir('tmp/tests').get().asFile.mkdirs() }
+    }
+    check.dependsOn taskName
 }

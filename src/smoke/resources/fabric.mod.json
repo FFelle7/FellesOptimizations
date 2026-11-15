@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "fellesoptimizations_smoke",
+  "version": "1.0.0",
+  "name": "FellesOptimizations development smoke test",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["dev.felle.optimizations.smoke.SmokeClient"]
+  },
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "fellesoptimizations": "*",
+    "fabric-api": "*"
+  }
+}

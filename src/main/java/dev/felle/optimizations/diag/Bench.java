@@ -1,0 +1,169 @@
+package dev.felle.optimizations.diag;
+
+import dev.felle.optimizations.FellesOptimizationsClient;
+import dev.felle.optimizations.core.Feature;
+import dev.felle.optimizations.core.Features;
+import dev.felle.optimizations.core.LunarEnv;
+import it.unimi.dsi.fastutil.longs.LongArrayList;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.function.Consumer;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.Minecraft;
+import net.minecraft.world.phys.Vec3;
+
+/**
+ * {@code /fellesopt bench}: switches each runtime-switchable feature off and on in turn while the camera stays
+ * still, and writes mean and 1% low frame times for both states to {@code fellesoptimizations/bench-*.txt}.
+ */
+public final class Bench {
+    public static final int ROUNDS = 3;
+    public static final int WARMUP_FRAMES = 30;
+    public static final long SEGMENT_NANOS = 4_000_000_000L;
+    public static final double MAX_CAMERA_DRIFT = 0.5;
+
+    private static Run run;
+
+    private Bench() {}
+
+    public static boolean running() { return run != null; }
+
+    /** Starts a run; messages go to {@code out}. Returns false (after explaining why) when it cannot start. */
+    public static boolean start(Consumer<String> out) {
+        Minecraft mc = Minecraft.getInstance();
+        if (run != null) { out.accept("A benchmark is already running."); return false; }
+        if (mc.level == null) { out.accept("Join a world first."); return false; }
+        if (!Features.DIAGNOSTICS.active()) { out.accept("Frame timing is not available (" + Features.DIAGNOSTICS.status() + ")."); return false; }
+        List<Feature> features = new ArrayList<>();
+        for (Feature f : Features.ALL) {
+            if (f.runtimeSwitchable && f.gateOpen() && f.allMixinsApplied() && f.failure() == null) features.add(f);
+        }
+        if (features.isEmpty()) { out.accept("No feature can be switched at runtime right now."); return false; }
+        run = new Run(features, mc.gameRenderer.mainCamera().position(), out);
+        double seconds = features.size() * ROUNDS * 2 * (SEGMENT_NANOS / 1e9 + 0.5);
+        out.accept(String.format(Locale.ROOT, "Benchmark started for %d feature(s), about %.0f s. Keep the camera still; moving it cancels the run.",
+            features.size(), seconds));
+        run.beginSegment();
+        return true;
+    }
+
+    public static void cancel(String reason) {
+        Run r = run;
+        if (r == null) return;
+        run = null;
+        r.restore();
+        r.out.accept("Benchmark cancelled: " + reason);
+    }
+
+    static void onFrame(long frameNanos) {
+        Run r = run;
+        if (r == null) return;
+        try {
+            r.frame(frameNanos);
+        } catch (Throwable t) {
+            run = null;
+            r.restore();
+            r.out.accept("Benchmark failed: " + t);
+            FellesOptimizationsClient.LOG.warn("Benchmark failed", t);
+        }
+    }
+
+    private static final class Run {
+        final List<Feature> features;
+        final boolean[] original;
+        final Vec3 camera;
+        final Consumer<String> out;
+        final LongArrayList[][] samples; // [feature][0 = off, 1 = on]
+        int featureIndex, round, phase; // phase 0 = off, 1 = on
+        int warmup;
+        long elapsed;
+
+        Run(List<Feature> features, Vec3 camera, Consumer<String> out) {
+            this.features = features;
+            this.camera = camera;
+            this.out = out;
+            this.original = new boolean[features.size()];
+            this.samples = new LongArrayList[features.size()][2];
+            for (int i = 0; i < features.size(); i++) {
+                original[i] = features.get(i).runtimeEnabled();
+                samples[i][0] = new LongArrayList();
+                samples[i][1] = new LongArrayList();
+            }
+        }
+
+        void beginSegment() {
+            features.get(featureIndex).setRuntimeEnabled(phase == 1);
+            warmup = WARMUP_FRAMES;
+            elapsed = 0;
+        }
+
+        void frame(long frameNanos) {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc.level == null) { cancel("left the world"); return; }
+            if (mc.gameRenderer.mainCamera().position().distanceTo(camera) > MAX_CAMERA_DRIFT) { cancel("the camera moved"); return; }
+            if (warmup > 0) { warmup--; return; }
+            samples[featureIndex][phase].add(frameNanos);
+            elapsed += frameNanos;
+            if (elapsed < SEGMENT_NANOS) return;
+            // Next segment: off, on, off, on ... for ROUNDS rounds, then the next feature.
+            if (phase == 0) {
+                phase = 1;
+            } else {
+                phase = 0;
+                if (++round >= ROUNDS) {
+                    round = 0;
+                    features.get(featureIndex).setRuntimeEnabled(original[featureIndex]);
+                    if (++featureIndex >= features.size()) { finish(); return; }
+                }
+            }
+            beginSegment();
+        }
+
+        void restore() {
+            for (int i = 0; i < features.size(); i++) features.get(i).setRuntimeEnabled(original[i]);
+        }
+
+        void finish() {
+            run = null;
+            restore();
+            StringBuilder report = new StringBuilder();
+            report.append("FellesOptimizations benchmark ").append(LocalDateTime.now()).append('\n');
+            report.append("Lunar: ").append(LunarEnv.onLunar() ? "yes" : "no")
+                .append(", Sodium: ").append(FabricLoader.getInstance().isModLoaded("sodium") ? "yes" : "no")
+                .append(String.format(Locale.ROOT, ", camera %.1f %.1f %.1f", camera.x, camera.y, camera.z))
+                .append(", ").append(ROUNDS).append(" rounds of ").append(SEGMENT_NANOS / 1_000_000_000L).append(" s per state\n\n");
+            List<String> chat = new ArrayList<>();
+            for (int i = 0; i < features.size(); i++) {
+                FrameStats.Summary off = FrameStats.summarize(samples[i][0].toLongArray(), samples[i][0].size());
+                FrameStats.Summary on = FrameStats.summarize(samples[i][1].toLongArray(), samples[i][1].size());
+                double change = off.meanFps() > 0 ? (on.meanFps() / off.meanFps() - 1) * 100 : 0;
+                double lowChange = off.onePercentLowFps() > 0 ? (on.onePercentLowFps() / off.onePercentLowFps() - 1) * 100 : 0;
+                String line = String.format(Locale.ROOT,
+                    "%s%n  off: mean %.2f ms (%.1f fps), 1%% low %.1f fps, p99 %.2f ms, %d frames%n  on:  mean %.2f ms (%.1f fps), 1%% low %.1f fps, p99 %.2f ms, %d frames%n  change: %+.1f%% mean fps, %+.1f%% 1%% low%n",
+                    features.get(i).id, off.meanMs(), off.meanFps(), off.onePercentLowFps(), off.p99Ms(), off.frames(),
+                    on.meanMs(), on.meanFps(), on.onePercentLowFps(), on.p99Ms(), on.frames(), change, lowChange);
+                report.append(line).append('\n');
+                chat.add(String.format(Locale.ROOT, "%s: %.1f -> %.1f fps (%+.1f%%), 1%% low %.1f -> %.1f", features.get(i).id,
+                    off.meanFps(), on.meanFps(), change, off.onePercentLowFps(), on.onePercentLowFps()));
+            }
+            Path dir = Minecraft.getInstance().gameDirectory.toPath().resolve("fellesoptimizations");
+            Path file = dir.resolve("bench-" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")) + ".txt");
+            try {
+                Files.createDirectories(dir);
+                Files.writeString(file, report.toString(), StandardCharsets.UTF_8);
+                for (String c : chat) out.accept(c);
+                out.accept("Report written to " + file.toAbsolutePath());
+            } catch (IOException e) {
+                out.accept("Benchmark finished but the report could not be written: " + e);
+            }
+            FellesOptimizationsClient.LOG.info("Benchmark finished:\n{}", report);
+        }
+    }
+}
