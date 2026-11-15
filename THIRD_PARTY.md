@@ -12,7 +12,7 @@ None yet.
 ## Not copied (original implementations)
 
 - **Entity Culling** (tr7zw): its licence forbids copying. The entity culling in `culling/` and the visibility
-  service in `visibility/` are original implementations.
+  service in `visibility/` are original implementations. Block-entity culling is also an original implementation.
 - **Sodium** (CaffeineMC, Polyform Shield): not copied. FellesOptimizations only uses Sodium's public API
   (`net.caffeinemc.mods.sodium.api`) at runtime when Sodium is installed, and never bundles it.
 

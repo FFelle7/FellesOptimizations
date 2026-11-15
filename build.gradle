@@ -40,6 +40,7 @@ loom {
             source sourceSets.smoke
             runDir 'run-smoke'
             vmArg '-Dfellesoptimizations.smoke=true'
+            if (providers.gradleProperty('smokeProfile').isPresent()) vmArg '-Dfellesoptimizations.smoke.profile=true'
             vmArg '-Xmx4G'
             programArg '--width=1280'
             programArg '--height=720'
@@ -51,6 +52,7 @@ loom {
             source sourceSets.smoke
             runDir 'run'
             vmArg '-Dfellesoptimizations.smoke=true'
+            if (providers.gradleProperty('smokeProfile').isPresent()) vmArg '-Dfellesoptimizations.smoke.profile=true'
             // FellesVisuals' AFK film would take over the camera during the timed checks.
             vmArg '-Dfellesvisuals.afk.off=true'
             vmArg '-Xmx4G'
@@ -83,6 +85,7 @@ tasks.named('test') { enabled = false }
     occlusionVolumeTest: 'dev.felle.optimizations.visibility.OcclusionVolumeTests',
     raycastTest: 'dev.felle.optimizations.visibility.RaycastTests',
     hysteresisTest: 'dev.felle.optimizations.visibility.HysteresisTests',
+    visibilityConsumerTest: 'dev.felle.optimizations.visibility.VisibilityConsumerTests',
     diagnosticsTest: 'dev.felle.optimizations.diag.DiagTests'
 ].each { taskName, entryPoint ->
     tasks.register(taskName, JavaExec) {

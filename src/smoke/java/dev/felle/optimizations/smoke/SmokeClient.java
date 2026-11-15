@@ -3,6 +3,8 @@ package dev.felle.optimizations.smoke;
 import dev.felle.optimizations.core.Feature;
 import dev.felle.optimizations.core.Features;
 import dev.felle.optimizations.culling.EntityCulling;
+import dev.felle.optimizations.culling.BlockEntityCulling;
+import dev.felle.optimizations.compat.FakeHaxCompat;
 import dev.felle.optimizations.diag.Bench;
 import dev.felle.optimizations.diag.StatsReport;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
@@ -12,12 +14,16 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import jdk.jfr.Configuration;
+import jdk.jfr.Recording;
 import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.server.IntegratedServer;
+import net.minecraft.core.BlockPos;
 import net.minecraft.world.Difficulty;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
@@ -42,7 +48,7 @@ public final class SmokeClient implements ClientModInitializer {
     private static final Logger LOG = LoggerFactory.getLogger("FellesOptimizationsSmoke");
     private static final int Y = 200;
 
-    private enum Stage { WAIT_TITLE, WAIT_WORLD, SETTLE, BUILD, WAIT_ENTITIES, SAMPLE_ON, SWITCH_OFF, SAMPLE_OFF, SWITCH_ON, SAMPLE_ON_AGAIN, COMMANDS, BENCH, DONE }
+    private enum Stage { WAIT_TITLE, WAIT_WORLD, SETTLE, BUILD, WAIT_ENTITIES, SAMPLE_ON, SWITCH_OFF, SAMPLE_OFF, SWITCH_ON, SAMPLE_ON_AGAIN, BLOCK_ONLY, BREAKING, RESTORE_BREAKING, WALL_OPEN, WALL_RESTORE, XRAY_ON, XRAY_OFF, COMMANDS, BENCH, DONE }
 
     private Stage stage = Stage.WAIT_TITLE;
     private int ticks, wait, totalTicks;
@@ -51,6 +57,16 @@ public final class SmokeClient implements ClientModInitializer {
     private final List<String> failures = new ArrayList<>();
     private Entity hidden, visible, named, glowing;
     private int samples, hiddenCulled, visibleCulled, namedTagOnly, namedCulled, glowCulled, frameCulledMax, visibleTested;
+    private static final BlockPos HIDDEN_CHEST = new BlockPos(14, Y, 6);
+    private static final BlockPos HIDDEN_SIGN = new BlockPos(14, Y, -6);
+    private static final BlockPos VISIBLE_CHEST = new BlockPos(4, Y, 6);
+    private static final BlockPos VISIBLE_SIGN = new BlockPos(4, Y, -4);
+    private static final BlockPos BEACON = new BlockPos(14, Y, -8);
+    private static final BlockPos NEAR_CHEST = new BlockPos(1, Y + 1, 1);
+    private int hiddenChestCulled, hiddenSignCulled, visibleBlockCulled, beaconCulled, nearCulled, blockTested, beaconTested, visibleBlocksTested, nearTested;
+    private Object xray;
+    private boolean xrayOriginallyActive;
+    private Recording recording;
 
     @Override
     public void onInitializeClient() {
@@ -66,8 +82,8 @@ public final class SmokeClient implements ClientModInitializer {
         });
     }
 
-    private void tick(Minecraft client) {
-        if (++totalTicks > 20 * 60 * 4) { fail(client, "timed out in stage " + stage); return; }
+    private void tick(Minecraft client) throws ReflectiveOperationException {
+        if (++totalTicks > 20 * 60 * 6) { fail(client, "timed out in stage " + stage); return; }
         if (wait > 0) { wait--; return; }
         if (client.player != null) holdStill(client);
         switch (stage) {
@@ -80,6 +96,16 @@ public final class SmokeClient implements ClientModInitializer {
                 report.append(StatsReport.summaryLine()).append('\n');
                 client.options.pauseOnLostFocus = false;
                 client.options.renderDistance().set(6);
+                // A 120 fps/VSync cap masks extraction savings on this hardware.
+                client.options.enableVsync().set(false);
+                client.options.framerateLimit().set(260);
+                if (Boolean.getBoolean("fellesoptimizations.smoke.profile")) {
+                    try {
+                        recording = new Recording(Configuration.getConfiguration("profile"));
+                        recording.setName("FellesOptimizations smoke " + runId);
+                        recording.start();
+                    } catch (Exception e) { throw new IllegalStateException("Could not start requested JFR recording", e); }
+                }
                 var settings = new LevelSettings("FellesOptimizations Smoke " + runId, GameType.CREATIVE,
                     new LevelSettings.DifficultySettings(Difficulty.PEACEFUL, false, false), true, WorldDataConfiguration.DEFAULT);
                 LOG.info("Creating smoke world FellesOptimizations-Smoke-{}", runId);
@@ -89,6 +115,16 @@ public final class SmokeClient implements ClientModInitializer {
             }
             case WAIT_WORLD -> {
                 if (client.level == null || client.player == null || client.getSingleplayerServer() == null || client.gui.screen() != null) return;
+                if (FabricLoader.getInstance().isModLoaded("fakehax")) {
+                    Class<?> modulesClass = Class.forName("fakehax.systems.modules.Modules");
+                    Object modules = modulesClass.getMethod("get").invoke(null);
+                    xray = modulesClass.getMethod("get", String.class).invoke(modules, "xray");
+                    expect(xray != null, "FakeHax Xray was not found for compatibility test");
+                    if (xray != null) {
+                        xrayOriginallyActive = (Boolean) xray.getClass().getMethod("isActive").invoke(xray);
+                        setXray(false);
+                    }
+                }
                 stage = Stage.SETTLE;
                 wait = 60;
             }
@@ -101,7 +137,18 @@ public final class SmokeClient implements ClientModInitializer {
             }
             case BUILD -> {
                 // Stone wall at x = 8 between the camera (x 0.5, facing +x) and x 14.
-                command(client, String.format(Locale.ROOT, "fill 8 %d -8 8 %d 8 minecraft:stone", Y - 8, Y + 10));
+                command(client, String.format(Locale.ROOT, "fill 8 %d -12 8 %d 12 minecraft:stone", Y - 8, Y + 10));
+                // Busy, repeatable block-entity workload for the per-feature benchmark.
+                command(client, String.format(Locale.ROOT, "fill 12 %d -4 19 %d 3 minecraft:chest", Y - 2, Y + 1));
+                command(client, "setblock 14 " + Y + " 6 minecraft:chest");
+                command(client, "setblock 4 " + Y + " 6 minecraft:chest");
+                command(client, "setblock 1 " + (Y + 1) + " 1 minecraft:chest");
+                command(client, "setblock 14 " + (Y - 1) + " -6 minecraft:stone");
+                command(client, "setblock 14 " + Y + " -6 minecraft:oak_sign");
+                command(client, "setblock 4 " + (Y - 1) + " -4 minecraft:stone");
+                command(client, "setblock 4 " + Y + " -4 minecraft:oak_sign");
+                command(client, "fill 13 " + (Y - 1) + " -9 15 " + (Y - 1) + " -7 minecraft:iron_block");
+                command(client, "setblock 14 " + Y + " -8 minecraft:beacon");
                 String still = "NoAI:1b,NoGravity:1b,Silent:1b,Invulnerable:1b,PersistenceRequired:1b";
                 command(client, String.format(Locale.ROOT, "summon pig 14.5 %d 0.5 {%s}", Y, still));
                 command(client, String.format(Locale.ROOT, "summon pig 4.5 %d 2.5 {%s}", Y, still));
@@ -135,6 +182,10 @@ public final class SmokeClient implements ClientModInitializer {
                         e.getX(), e.getY(), e.getZ(), e.isInvisible()));
                 }
                 EntityCulling.trackTested = true;
+                BlockEntityCulling.trackTested = true;
+                for (BlockPos pos : new BlockPos[] {HIDDEN_CHEST, HIDDEN_SIGN, VISIBLE_CHEST, VISIBLE_SIGN, BEACON, NEAR_CHEST}) {
+                    expect(client.level.getBlockEntity(pos) != null, "missing smoke block entity at " + pos);
+                }
                 resetSamples();
                 stage = Stage.SAMPLE_ON;
                 wait = 20;
@@ -150,13 +201,93 @@ public final class SmokeClient implements ClientModInitializer {
                 expect(visibleTested >= samples * 0.8, label + ": the pig in plain sight should reach the test and render (" + visibleTested + "/" + samples + ")");
                 expect(namedCulled == 0, label + ": the named armor stand must keep its name tag (" + namedCulled + " culled)");
                 expect(namedTagOnly >= samples * 0.8, label + ": the named armor stand should be name-tag-only (" + namedTagOnly + "/" + samples + ")");
+                checkBlocks(label, true);
                 if (stage == Stage.SAMPLE_ON) {
                     screenshot(client, "fellesopt-smoke-" + runId + "-on.png");
                     stage = Stage.SWITCH_OFF;
                     wait = 10;
                 } else {
-                    stage = Stage.COMMANDS;
+                    expect(Features.ENTITY_CULLING.setRuntimeEnabled(false), "could not disable entity culling for independent block test");
+                    resetSamples();
+                    stage = Stage.BLOCK_ONLY;
+                    wait = 20;
                 }
+            }
+            case BLOCK_ONLY -> {
+                sample();
+                if (samples < 40) return;
+                report.append(summary("block culling without entity culling"));
+                checkBlocks("independent block culling", true);
+                expect(hiddenCulled == 0, "entity culling must be off during independent block test");
+                expect(Features.ENTITY_CULLING.setRuntimeEnabled(true), "could not restore entity culling");
+                client.level.destroyBlockProgress(123456, HIDDEN_CHEST, 5);
+                resetSamples();
+                stage = Stage.BREAKING;
+                wait = 5;
+            }
+            case BREAKING -> {
+                sample();
+                if (samples < 20) return;
+                report.append(summary("breaking chest"));
+                expect(hiddenChestCulled == 0, "a breaking block entity must never be culled");
+                expect(blockTested >= samples * 0.8, "breaking chest must reach the dispatcher");
+                client.level.destroyBlockProgress(123456, HIDDEN_CHEST, -1);
+                stage = Stage.RESTORE_BREAKING;
+                resetSamples();
+                wait = 20;
+            }
+            case RESTORE_BREAKING -> {
+                sample();
+                if (samples < 20) return;
+                expect(hiddenChestCulled >= samples * 0.8, "chest should be culled again when breaking ends");
+                command(client, String.format(Locale.ROOT, "fill 8 %d -12 8 %d 12 minecraft:air", Y - 8, Y + 10));
+                resetSamples();
+                stage = Stage.WALL_OPEN;
+                wait = 30;
+            }
+            case WALL_OPEN -> {
+                sample();
+                if (samples < 30) return;
+                report.append(summary("wall removed"));
+                expect(hiddenChestCulled == 0 && hiddenSignCulled == 0, "opening the wall must reveal the block entities");
+                expect(blockTested >= samples * 0.8, "newly revealed chest must reach the dispatcher");
+                screenshot(client, "fellesopt-smoke-" + runId + "-wall-open.png");
+                command(client, String.format(Locale.ROOT, "fill 8 %d -12 8 %d 12 minecraft:stone", Y - 8, Y + 10));
+                resetSamples();
+                stage = Stage.WALL_RESTORE;
+                wait = 30;
+            }
+            case WALL_RESTORE -> {
+                sample();
+                if (samples < 30) return;
+                checkBlocks("wall restored", true);
+                if (xray != null) {
+                    setXray(true);
+                    resetSamples();
+                    stage = Stage.XRAY_ON;
+                    wait = 40;
+                } else stage = Stage.COMMANDS;
+            }
+            case XRAY_ON -> {
+                sample();
+                if (samples < 30) return;
+                report.append(summary("FakeHax Xray active"));
+                expect(FakeHaxCompat.cullingInhibited(), "Xray must inhibit solid-block culling");
+                expect(hiddenChestCulled == 0 && hiddenSignCulled == 0 && hiddenCulled == 0 && namedTagOnly == 0,
+                    "both cullers must stand down while Xray is active");
+                setXray(false);
+                resetSamples();
+                stage = Stage.XRAY_OFF;
+                wait = 40;
+            }
+            case XRAY_OFF -> {
+                sample();
+                if (samples < 30) return;
+                report.append(summary("FakeHax Xray disabled"));
+                expect(!FakeHaxCompat.cullingInhibited(), "Xray inhibitor must clear after deactivation");
+                checkBlocks("after Xray", true);
+                expect(hiddenCulled >= samples * 0.8, "entity culling must recover after Xray");
+                stage = Stage.COMMANDS;
             }
             case COMMANDS -> {
                 // Through the real chat path: Fabric routes client commands before anything reaches the server.
@@ -171,10 +302,12 @@ public final class SmokeClient implements ClientModInitializer {
                 if (Bench.running()) return;
                 expect(report.indexOf("bench: Report written to") >= 0, "benchmark did not write a report");
                 expect(Features.ENTITY_CULLING.runtimeEnabled(), "benchmark did not restore entity culling");
+                expect(Features.BLOCK_ENTITY_CULLING.runtimeEnabled(), "benchmark did not restore block entity culling");
                 finish(client);
             }
             case SWITCH_OFF -> {
                 expect(Features.ENTITY_CULLING.setRuntimeEnabled(false), "entity culling could not be switched off at runtime");
+                expect(Features.BLOCK_ENTITY_CULLING.setRuntimeEnabled(false), "block entity culling could not be switched off at runtime");
                 resetSamples();
                 stage = Stage.SAMPLE_OFF;
                 wait = 10;
@@ -184,12 +317,14 @@ public final class SmokeClient implements ClientModInitializer {
                 if (samples < 40) return;
                 report.append(summary("culling off"));
                 expect(hiddenCulled == 0 && namedTagOnly == 0 && frameCulledMax == 0, "culling off: nothing may be culled (" + hiddenCulled + ", " + frameCulledMax + ")");
+                checkBlocks("culling off", false);
                 screenshot(client, "fellesopt-smoke-" + runId + "-off.png");
                 stage = Stage.SWITCH_ON;
                 wait = 10;
             }
             case SWITCH_ON -> {
                 expect(Features.ENTITY_CULLING.setRuntimeEnabled(true), "entity culling could not be switched back on");
+                expect(Features.BLOCK_ENTITY_CULLING.setRuntimeEnabled(true), "block entity culling could not be switched back on");
                 resetSamples();
                 stage = Stage.SAMPLE_ON_AGAIN;
                 wait = 20;
@@ -210,6 +345,8 @@ public final class SmokeClient implements ClientModInitializer {
 
     private void resetSamples() {
         samples = hiddenCulled = visibleCulled = namedTagOnly = namedCulled = glowCulled = frameCulledMax = visibleTested = 0;
+        hiddenChestCulled = hiddenSignCulled = visibleBlockCulled = beaconCulled = nearCulled = blockTested = beaconTested = 0;
+        visibleBlocksTested = nearTested = 0;
     }
 
     private void sample() {
@@ -221,11 +358,32 @@ public final class SmokeClient implements ClientModInitializer {
         if (EntityCulling.wasNameTagOnlyLastFrame(named.getId())) namedTagOnly++;
         if (EntityCulling.wasTestedLastFrame(visible.getId())) visibleTested++;
         frameCulledMax = Math.max(frameCulledMax, EntityCulling.lastFrameCulled());
+        if (BlockEntityCulling.wasCulledLastFrame(HIDDEN_CHEST)) hiddenChestCulled++;
+        if (BlockEntityCulling.wasCulledLastFrame(HIDDEN_SIGN)) hiddenSignCulled++;
+        if (BlockEntityCulling.wasCulledLastFrame(VISIBLE_CHEST) || BlockEntityCulling.wasCulledLastFrame(VISIBLE_SIGN)) visibleBlockCulled++;
+        if (BlockEntityCulling.wasCulledLastFrame(BEACON)) beaconCulled++;
+        if (BlockEntityCulling.wasCulledLastFrame(NEAR_CHEST)) nearCulled++;
+        if (BlockEntityCulling.wasTestedLastFrame(HIDDEN_CHEST)) blockTested++;
+        if (BlockEntityCulling.wasTestedLastFrame(BEACON)) beaconTested++;
+        if (BlockEntityCulling.wasTestedLastFrame(VISIBLE_CHEST) && BlockEntityCulling.wasTestedLastFrame(VISIBLE_SIGN)) visibleBlocksTested++;
+        if (BlockEntityCulling.wasTestedLastFrame(NEAR_CHEST)) nearTested++;
     }
 
     private String summary(String label) {
-        return String.format(Locale.ROOT, "%s: %d samples, hidden culled %d, visible culled %d (reached the test %d), glowing culled %d, named culled %d, named tag-only %d, max culled/frame %d%n",
-            label, samples, hiddenCulled, visibleCulled, visibleTested, glowCulled, namedCulled, namedTagOnly, frameCulledMax);
+        return String.format(Locale.ROOT, "%s: %d samples, hidden culled %d, visible culled %d (reached the test %d), glowing culled %d, named culled %d, named tag-only %d, max culled/frame %d%n  blocks: hidden chest %d (tested %d), hidden sign %d, visible %d (tested %d), beacon %d (tested %d), near %d (tested %d)%n",
+            label, samples, hiddenCulled, visibleCulled, visibleTested, glowCulled, namedCulled, namedTagOnly, frameCulledMax,
+            hiddenChestCulled, blockTested, hiddenSignCulled, visibleBlockCulled, visibleBlocksTested, beaconCulled, beaconTested, nearCulled, nearTested);
+    }
+
+    private void checkBlocks(String label, boolean enabled) {
+        expect(visibleBlockCulled == 0 && beaconCulled == 0 && nearCulled == 0, label + ": visible, global and nearby block entities must stay visible");
+        if (enabled) {
+            expect(hiddenChestCulled >= samples * 0.8 && hiddenSignCulled >= samples * 0.8, label + ": chest and sign behind wall must be culled");
+            expect(blockTested >= samples * 0.8 && beaconTested >= samples * 0.8, label + ": chest and global beacon must reach the dispatcher");
+            expect(visibleBlocksTested >= samples * 0.8 && nearTested >= samples * 0.8, label + ": visible and nearby objects must reach the dispatcher");
+        } else {
+            expect(hiddenChestCulled == 0 && hiddenSignCulled == 0, label + ": disabled block entity culling must preserve everything");
+        }
     }
 
     private static Entity find(Minecraft client, EntityType<?> type, double x, double z) {
@@ -239,6 +397,29 @@ public final class SmokeClient implements ClientModInitializer {
     private static void command(Minecraft client, String cmd) {
         IntegratedServer server = client.getSingleplayerServer();
         server.execute(() -> server.getCommands().performPrefixedCommand(server.createCommandSourceStack().withSuppressedOutput(), cmd));
+    }
+
+    private void setXray(boolean enabled) throws ReflectiveOperationException {
+        if (xray != null && (Boolean) xray.getClass().getMethod("isActive").invoke(xray) != enabled) {
+            xray.getClass().getMethod("toggle").invoke(xray);
+        }
+    }
+
+    private void restoreXray() {
+        try { setXray(xrayOriginallyActive); }
+        catch (Throwable t) { failures.add("could not restore FakeHax Xray: " + t); }
+    }
+
+    private void saveProfile(Minecraft client) {
+        if (recording == null) return;
+        try (Recording profile = recording) {
+            Path file = client.gameDirectory.toPath().resolve("fellesoptimizations/smoke-" + runId + ".jfr");
+            Files.createDirectories(file.getParent());
+            profile.stop();
+            profile.dump(file);
+            report.append("JFR: ").append(file.toAbsolutePath()).append('\n');
+        } catch (Exception e) { failures.add("could not save requested JFR recording: " + e); }
+        finally { recording = null; }
     }
 
     private void screenshot(Minecraft client, String name) {
@@ -258,6 +439,8 @@ public final class SmokeClient implements ClientModInitializer {
     }
 
     private void finish(Minecraft client) {
+        saveProfile(client);
+        restoreXray();
         checkMixins("at the end");
         for (Feature f : Features.ALL) expect(f.active(), f.id + " is not active at the end: " + f.status());
         report.append('\n');
@@ -276,6 +459,8 @@ public final class SmokeClient implements ClientModInitializer {
     }
 
     private void fail(Minecraft client, String message) {
+        saveProfile(client);
+        restoreXray();
         failures.add(message);
         report.insert(0, "FAIL FellesOptimizations smoke " + runId + "\n" + String.join("\n", failures) + "\n");
         write(client);

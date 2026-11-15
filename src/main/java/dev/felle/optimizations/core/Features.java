@@ -47,7 +47,15 @@ public final class Features {
         .runtimeSwitchable()
         .build();
 
-    public static final List<Feature> ALL = List.of(DIAGNOSTICS, VISIBILITY, ENTITY_CULLING);
+    public static final Feature BLOCK_ENTITY_CULLING = Feature.builder("block_entity_culling", Tier.SAFE)
+        .description("Skips bounded block-entity renderers hidden behind solid blocks; preserves global and breaking objects.")
+        .conflicts(ENTITY_CULLING_MOD)
+        .mixins("culling.blockentity")
+        .requires(VISIBILITY)
+        .runtimeSwitchable()
+        .build();
+
+    public static final List<Feature> ALL = List.of(DIAGNOSTICS, VISIBILITY, ENTITY_CULLING, BLOCK_ENTITY_CULLING);
 
     public static Feature byId(String id) {
         for (Feature f : ALL) if (f.id.equals(id)) return f;

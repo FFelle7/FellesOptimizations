@@ -5,6 +5,7 @@ import dev.felle.optimizations.core.Boot;
 import dev.felle.optimizations.core.Feature;
 import dev.felle.optimizations.core.Features;
 import dev.felle.optimizations.culling.EntityCulling;
+import dev.felle.optimizations.culling.BlockEntityCulling;
 import dev.felle.optimizations.visibility.Visibility;
 import dev.felle.optimizations.visibility.VisibilityService;
 import java.util.ArrayList;
@@ -26,6 +27,9 @@ public final class StatsReport {
         out.add(String.format(Locale.ROOT, "entity_culling: total %d tested, %d culled (%.1f%%), %d name tag only",
             EntityCulling.TOTAL_TESTED.get(), EntityCulling.TOTAL_CULLED.get(),
             percent(EntityCulling.TOTAL_CULLED.get(), EntityCulling.TOTAL_TESTED.get()), EntityCulling.TOTAL_NAME_TAG_ONLY.get()));
+        out.add(String.format(Locale.ROOT, "block_entity_culling: last frame %d tested, %d culled, %d kept by rule; total %d / %d culled",
+            BlockEntityCulling.lastFrameTested(), BlockEntityCulling.lastFrameCulled(), BlockEntityCulling.lastFrameKeptByRule(),
+            BlockEntityCulling.TOTAL_CULLED.get(), BlockEntityCulling.TOTAL_TESTED.get()));
         VisibilityService v = Visibility.service();
         out.add(String.format(Locale.ROOT, "visibility: worker %s, %d targets, %d sections, last pass %d boxes in %.2f ms, %d passes",
             v.running() ? "running" : "stopped", v.targetCount(), v.sectionCount(), v.lastPassTargets(), v.lastPassMicros() / 1000.0, v.passes.get()));

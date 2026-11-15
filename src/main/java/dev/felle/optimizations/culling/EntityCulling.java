@@ -2,6 +2,7 @@ package dev.felle.optimizations.culling;
 
 import dev.felle.optimizations.api.FellesOptApi;
 import dev.felle.optimizations.core.Features;
+import dev.felle.optimizations.compat.FakeHaxCompat;
 import dev.felle.optimizations.visibility.Visibility;
 import dev.felle.optimizations.visibility.VisibilityService;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
@@ -64,6 +65,7 @@ public final class EntityCulling {
         inFrame = false;
         if (!Features.ENTITY_CULLING.active()) return;
         try {
+            if (FakeHaxCompat.cullingInhibited()) return;
             Minecraft mc = Minecraft.getInstance();
             ClientLevel level = mc.level;
             if (level == null || camera == null) return;
@@ -97,6 +99,8 @@ public final class EntityCulling {
             lastTested = lastCulled = lastNameTags = lastKept = 0;
             lastCulledIds.clear();
             lastNameTagOnlyIds.clear();
+            lastTestedIds.clear();
+            testedIds.clear();
             if (Features.VISIBILITY.active()) Visibility.service().endFrame(System.nanoTime() / 1_000_000L);
             return;
         }

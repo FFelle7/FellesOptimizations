@@ -93,6 +93,18 @@ Known limitations:
   "chunk work" via Sodium/vanilla section-rebuild counts (the plan also wants "autosave" tagging; not done).
 - Iris/shaders: not supported or tested. Hidden entities' shadows in shader packs may vanish (see Phase 8 compat item).
 
+### Phase 2b block-entity addition (2026-11-15; Lunar gate pending)
+- Block-entity culling is implemented, isolated and runtime switchable. Unknown/unbounded renderer classes stay visible.
+- Both cullers stand down during FakeHax Xray, with activation/recovery checked in the full-stack smoke.
+- The shared visibility worker now enforces its intended 50 ms interval, independent of rendered FPS.
+- Offline `build check` passed: **47 checks**. Both final smoke tasks passed with **0 disabled by failure**;
+  the on/off/wall-open screenshots were inspected after exit.
+- Final synthetic 256-chest benchmark: **+36.6%** mean FPS in the Sodium dev client, **+6.7%** in the profiled full stack;
+  full-stack 1% low **94.2 → 107.0**. One earlier anomalous repeat had a long stall of unknown cause; it is retained
+  in `docs/phase2b-block-entities.md` alongside the positive repeats and final measurements.
+- Benchmark reports now include per-round maxima and slow-frame totals. Add `-PsmokeProfile` to a smoke task for JFR.
+- Nothing was copied into Lunar. **Next: user Lunar test, then the remaining Phase 2b particles and leaves/item frames.**
+
 ### Code map (`src/main/java/dev/felle/optimizations/`)
 | Path | Role |
 |---|---|
@@ -106,9 +118,12 @@ Known limitations:
 | `diag/` | `FrameClock` (per-frame), `FrameStats`, `StutterDetector`/`StutterMonitor`, `Bench`, `JvmAdvisor`, `StatsReport`, `FellesOptCommand` |
 | `visibility/` | `OcclusionVolume` (4096-bit set per section), `Raycaster` (voxel DDA), `Hysteresis`, `VisibilityService` (worker thread), `Visibility` (MC glue: chunk load/unload/block change) |
 | `culling/EntityCulling`, `NameTagOnly` | Entity decision logic, stats, name-tag-only path |
+| `culling/BlockEntityCulling` | Bounded vanilla block-entity renderers, near/global/breaking exemptions, independent frame lifecycle |
+| `compat/FakeHaxCompat` | Optional reflection: both cullers stand down during FakeHax Xray |
 | `mixin/core/diag/MinecraftFrameMixin` | `Minecraft.runTick` TAIL → frame clock |
 | `mixin/culling/visibility/ClientLevelBlockMixin` | `ClientLevel.setBlocksDirty` HEAD → block changes |
 | `mixin/culling/entity/*` | `LevelExtractor.extractVisibleEntities` HEAD/TAIL, `isEntityVisible` RETURN, `extractEntity` RETURN; `EntityRenderDispatcher.submit` HEAD (name-tag only); `EntityRenderState` duck field; `EntityRenderer.submitNameDisplay` invoker |
+| `mixin/culling/blockentity/*` | Wraps the block-entity extraction call (also works through Sodium's replacement); dispatcher `tryExtractRenderState` HEAD |
 
 Tests: `src/test/java/...` — `CoreTests`, `DiagTests`, `OcclusionVolumeTests`, `RaycastTests`, `HysteresisTests`,
 harness `TestSupport`. Smoke: `src/smoke/java/dev/felle/optimizations/smoke/SmokeClient.java`.
@@ -172,17 +187,23 @@ log line `FellesOptimizations features: ... 0 disabled by failure` appears, and 
 ### Phase 2b — rest of the culling suite (next)
 Uses the existing `VisibilityService` (add a new key space per consumer, e.g. `2L << 60 | BlockPos.asLong`-hash).
 
-1. **Block entity culling** (SAFE, conflicts `entityculling`).
+1. **Block entity culling** (SAFE, conflicts `entityculling`). Implemented as a separate sub-feature; see
+   `docs/phase2b-block-entities.md` for verified hooks, conservative renderer bounds and validation status.
    - Problem: with Sodium installed, vanilla `extractVisibleBlockEntities` is cancelled. Options, in order of preference:
-     a. Use Sodium's public API `net.caffeinemc.mods.sodium.api.blockentity.BlockEntityRenderPredicate`
-        (register a predicate per block-entity type that returns false when the block entity is occluded). Verify how
-        to register it (`javap` the API package in the Sodium jar; look for a registry/`BlockEntityRenderHandler`).
-     b. Without Sodium: inject into `BlockEntityRenderDispatcher.tryExtractRenderState` *(verify)* HEAD and cancel.
-   - Never cull: block entities the renderer says should render off-screen/globally (beacons, end gateways — check
-     `BlockEntityRenderer.shouldRenderOffScreen` *(verify)*), anything being broken (destruction progress), anything
-     within ~2.5 blocks of the camera.
-   - Box: the renderer's render bounding box *(verify name)*, else the block's 1×1×1 cube inflated slightly.
-   - Smoke: chest + sign behind a wall culled, one in sight not culled, beacon never culled.
+     a. **Correction after bytecode verification:** Sodium's public block-entity predicate is evaluated during chunk
+        meshing, not each frame, so it is unsuitable for camera-dependent occlusion.
+     b. **Verified for both vanilla and Sodium 0.9.2:** inject into `BlockEntityRenderDispatcher.tryExtractRenderState`
+        HEAD and return null. Sodium's per-frame `extractBlockEntity` still calls this vanilla dispatcher.
+   - Never cull: global objects, `BlockEntityRenderer.shouldRenderOffScreen()` (verified: no argument), anything being
+     broken, objects within 2.5 blocks of the tested box, and unknown/unbounded renderers. Both cullers also stand down
+     during FakeHax Xray so transparent walls cannot hide objects.
+   - No renderer bounding-box API exists in 26.3. Verified bounded vanilla models use a cube expanded by one full
+     block on every side; unknown or replaced renderers pass through. See the documented whitelist.
+   - Smoke: hidden/visible chest and sign, global beacon, nearby chest, independent toggle, breaking/recovery,
+     wall changes, Xray/recovery in the full stack, and an uncapped 256-chest benchmark.
+   - Visibility now has separate consumer maps that preserve all 64 position bits instead of OR-ing namespaces
+     into packed block positions. Unit checks increased from 43 to 47. The worker is now bounded to 20 Hz:
+     per-frame publication no longer bypasses its intended 50 ms interval.
 2. **Particle culling** (SAFE for occlusion + distance; budget is VISUAL).
    - Hook next to vanilla's frustum test in `QuadParticleGroup.extractRenderState` *(verify class and method)*.
    - Occlusion: per-particle ray casts are too expensive. Use a coarse test: cache visibility per **chunk section**
@@ -243,7 +264,8 @@ rate and the stutter detector (add an "autosave" tag).
 ### Phase 7 — block entities as chunk geometry
 Port **Enhanced Block Entities** (LGPL): chests, shulker boxes, beds, bells, sign boards become static chunk geometry,
 switching back to the animated renderer only while moving (lid opening). Use Sodium's `BlockEntityRenderPredicate` to
-suppress the block-entity renderer. Careful with FellesVisuals' `ModelPackRepositoryMixin` (it injects model packs).
+suppress the block-entity renderer. **The predicate runs at chunk-mesh rebuild time in 0.9.2, not every frame:**
+animation switching must account for that. Careful with FellesVisuals' `ModelPackRepositoryMixin` (it injects model packs).
 Conflicts: `enhancedblockentities`.
 
 ### Phase 8 — network, experimental, aggressive
@@ -263,7 +285,7 @@ Conflicts: `enhancedblockentities`.
 |---|---|---|
 | 0 Skeleton + Lunar | done | ~2% |
 | 1 Core framework | done | ~10% |
-| 2 Culling | entities done; block entities, particles, leaves/frames left | ~15% (≈6% done) |
+| 2 Culling | entities done; block entities implemented (Lunar gate pending); particles, leaves/frames left | ~15% (estimate) |
 | 3 Frame pacing | not started | ~10% |
 | 4 Memory | not started | ~8% |
 | 5 Lithium port | not started | ~30% |

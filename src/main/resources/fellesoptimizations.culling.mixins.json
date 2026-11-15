@@ -9,7 +9,9 @@
     "entity.LevelExtractorEntityMixin",
     "entity.EntityRenderDispatcherMixin",
     "entity.EntityRenderStateMixin",
-    "entity.EntityRendererInvoker"
+    "entity.EntityRendererInvoker",
+    "blockentity.LevelExtractorBlockEntityMixin",
+    "blockentity.BlockEntityRenderDispatcherMixin"
   ],
   "injectors": { "defaultRequire": 1 }
 }

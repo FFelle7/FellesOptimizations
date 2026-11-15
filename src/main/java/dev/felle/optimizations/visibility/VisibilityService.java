@@ -2,6 +2,8 @@ package dev.felle.optimizations.visibility;
 
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ObjectIterator;
+import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -17,16 +19,20 @@ import java.util.function.Consumer;
  * the current one counts as visible. Nothing here references Minecraft classes.
  */
 public final class VisibilityService {
+    /** Separate maps retain all 64 identity bits, including negative and distant BlockPos coordinates. */
+    public enum ConsumerKey { ENTITY, BLOCK_ENTITY, PARTICLE_SECTION }
     /** Targets nobody asked about for this long are dropped. */
     public static final long EVICT_MILLIS = 1000;
     /** A result counts only if the camera has moved less than this many blocks since it was taken. */
     public static final double CAMERA_TOLERANCE = 1.0;
+    /** Limit shared ray casting to 20 Hz, independently of the client's frame rate. */
+    public static final long PASS_INTERVAL_MILLIS = 50;
 
     private final OcclusionVolume volume = new OcclusionVolume();
     private final ConcurrentLinkedQueue<Consumer<OcclusionVolume>> volumeOps = new ConcurrentLinkedQueue<>();
 
     // Render thread only.
-    private final Long2ObjectOpenHashMap<Target> targets = new Long2ObjectOpenHashMap<>();
+    private final EnumMap<ConsumerKey, Long2ObjectOpenHashMap<Target>> consumers = new EnumMap<>(ConsumerKey.class);
     private boolean targetsChanged;
 
     private volatile Target[] published = new Target[0];
@@ -45,7 +51,10 @@ public final class VisibilityService {
     private volatile int lastPassTargets;
     private volatile int sectionCount;
 
-    public VisibilityService(Consumer<Throwable> onFailure) { this.onFailure = onFailure; }
+    public VisibilityService(Consumer<Throwable> onFailure) {
+        this.onFailure = onFailure;
+        for (ConsumerKey consumer : ConsumerKey.values()) consumers.put(consumer, new Long2ObjectOpenHashMap<>());
+    }
 
     // ---- render thread -----------------------------------------------------------------------------------
 
@@ -61,6 +70,11 @@ public final class VisibilityService {
      * until the worker has looked at it twice.
      */
     public boolean hidden(long key, double minX, double minY, double minZ, double maxX, double maxY, double maxZ, long nowMillis) {
+        return hidden(ConsumerKey.ENTITY, key, minX, minY, minZ, maxX, maxY, maxZ, nowMillis);
+    }
+
+    public boolean hidden(ConsumerKey consumer, long key, double minX, double minY, double minZ, double maxX, double maxY, double maxZ, long nowMillis) {
+        Long2ObjectOpenHashMap<Target> targets = consumers.get(consumer);
         Target t = targets.get(key);
         if (t == null) {
             t = new Target(key);
@@ -76,21 +90,23 @@ public final class VisibilityService {
         return dx * dx + dy * dy + dz * dz <= CAMERA_TOLERANCE * CAMERA_TOLERANCE;
     }
 
-    /** Ends a frame: drops forgotten targets, publishes the target list and wakes the worker. */
+    /** Ends a frame: drops forgotten targets and publishes the target list for the next bounded worker pass. */
     public void endFrame(long nowMillis) {
-        ObjectIterator<Target> it = targets.values().iterator();
-        while (it.hasNext()) {
-            if (nowMillis - it.next().lastQueried > EVICT_MILLIS) {
-                it.remove();
-                targetsChanged = true;
+        for (Long2ObjectOpenHashMap<Target> targets : consumers.values()) {
+            ObjectIterator<Target> it = targets.values().iterator();
+            while (it.hasNext()) {
+                if (nowMillis - it.next().lastQueried > EVICT_MILLIS) {
+                    it.remove();
+                    targetsChanged = true;
+                }
             }
         }
         if (targetsChanged) {
-            published = targets.values().toArray(new Target[0]);
+            ArrayList<Target> all = new ArrayList<>();
+            for (Long2ObjectOpenHashMap<Target> targets : consumers.values()) all.addAll(targets.values());
+            published = all.toArray(new Target[0]);
             targetsChanged = false;
         }
-        Thread w = worker;
-        if (w != null) LockSupport.unpark(w);
     }
 
     /** Queues a change to the occlusion volume; applied by the worker before its next pass. Any thread. */
@@ -101,13 +117,17 @@ public final class VisibilityService {
     /** Forgets every block and target, for example after a dimension change. Render thread. */
     public void clear() {
         volumeOps.add(OcclusionVolume::clear);
-        targets.clear();
+        for (Long2ObjectOpenHashMap<Target> targets : consumers.values()) targets.clear();
         published = new Target[0];
         targetsChanged = false;
         cameraKnown = false;
     }
 
-    public int targetCount() { return targets.size(); }
+    public int targetCount() {
+        int count = 0;
+        for (Long2ObjectOpenHashMap<Target> targets : consumers.values()) count += targets.size();
+        return count;
+    }
 
     public long lastPassMicros() { return lastPassMicros; }
 
@@ -137,7 +157,13 @@ public final class VisibilityService {
     }
 
     private void workerLoop() {
+        long nextPass = System.nanoTime();
         while (running) {
+            long delay = nextPass - System.nanoTime();
+            if (delay > 0) {
+                LockSupport.parkNanos(this, delay);
+                continue;
+            }
             try {
                 runPass(System.nanoTime() / 1_000_000L);
             } catch (Throwable t) {
@@ -145,7 +171,7 @@ public final class VisibilityService {
                 onFailure.accept(t);
                 return;
             }
-            LockSupport.parkNanos(this, TimeUnit.MILLISECONDS.toNanos(50));
+            nextPass = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(PASS_INTERVAL_MILLIS);
         }
     }
 

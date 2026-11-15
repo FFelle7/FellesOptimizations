@@ -73,10 +73,12 @@ public final class CoreTests {
                 check(Features.KNOWN_MODS.contains(id), id);
             }
             check(Features.ENTITY_CULLING.conflicts.contains("entityculling"), "entity culling stands down for Entity Culling");
+            check(Features.BLOCK_ENTITY_CULLING.conflicts.contains("entityculling"), "block entity culling stands down for Entity Culling");
         });
 
         t.test("mixins map to features by package", () -> {
             check(Features.forMixin("dev.felle.optimizations.mixin.culling.entity.LevelExtractorEntityMixin") == Features.ENTITY_CULLING, "entity");
+            check(Features.forMixin("dev.felle.optimizations.mixin.culling.blockentity.BlockEntityRenderDispatcherMixin") == Features.BLOCK_ENTITY_CULLING, "block entity");
             check(Features.forMixin("dev.felle.optimizations.mixin.culling.visibility.ClientLevelBlockMixin") == Features.VISIBILITY, "visibility");
             check(Features.forMixin("dev.felle.optimizations.mixin.core.diag.MinecraftFrameMixin") == Features.DIAGNOSTICS, "diagnostics");
             check(Features.forMixin("dev.felle.optimizations.mixin.culling.entityx.Foo") == null, "no prefix confusion");

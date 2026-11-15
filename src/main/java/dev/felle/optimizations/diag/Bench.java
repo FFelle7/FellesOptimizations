@@ -81,9 +81,11 @@ public final class Bench {
         final Vec3 camera;
         final Consumer<String> out;
         final LongArrayList[][] samples; // [feature][0 = off, 1 = on]
+        final List<String> segments = new ArrayList<>();
         int featureIndex, round, phase; // phase 0 = off, 1 = on
         int warmup;
-        long elapsed;
+        long elapsed, maxFrame, slowNanos;
+        int segmentFrames, slowFrames;
 
         Run(List<Feature> features, Vec3 camera, Consumer<String> out) {
             this.features = features;
@@ -101,7 +103,9 @@ public final class Bench {
         void beginSegment() {
             features.get(featureIndex).setRuntimeEnabled(phase == 1);
             warmup = WARMUP_FRAMES;
-            elapsed = 0;
+            elapsed = maxFrame = slowNanos = 0;
+            segmentFrames = slowFrames = 0;
+            FellesOptimizationsClient.LOG.info("Benchmark segment: {} {} round {}", features.get(featureIndex).id, phase == 0 ? "off" : "on", round + 1);
         }
 
         void frame(long frameNanos) {
@@ -111,7 +115,16 @@ public final class Bench {
             if (warmup > 0) { warmup--; return; }
             samples[featureIndex][phase].add(frameNanos);
             elapsed += frameNanos;
+            segmentFrames++;
+            maxFrame = Math.max(maxFrame, frameNanos);
+            if (frameNanos > 50_000_000L) { slowFrames++; slowNanos += frameNanos; }
+            if (frameNanos > 100_000_000L) {
+                FellesOptimizationsClient.LOG.info("Benchmark slow frame: {} {} round {}, {} ms", features.get(featureIndex).id,
+                    phase == 0 ? "off" : "on", round + 1, frameNanos / 1_000_000.0);
+            }
             if (elapsed < SEGMENT_NANOS) return;
+            segments.add(String.format(Locale.ROOT, "%s %s round %d: %d frames, %.2f ms total, max %.2f ms, %d frames over 50 ms (%.2f ms total)",
+                features.get(featureIndex).id, phase == 0 ? "off" : "on", round + 1, segmentFrames, elapsed / 1e6, maxFrame / 1e6, slowFrames, slowNanos / 1e6));
             // Next segment: off, on, off, on ... for ROUNDS rounds, then the next feature.
             if (phase == 0) {
                 phase = 1;
@@ -153,6 +166,8 @@ public final class Bench {
                 chat.add(String.format(Locale.ROOT, "%s: %.1f -> %.1f fps (%+.1f%%), 1%% low %.1f -> %.1f", features.get(i).id,
                     off.meanFps(), on.meanFps(), change, off.onePercentLowFps(), on.onePercentLowFps()));
             }
+            report.append("Segments (all frames retained, including stalls):\n");
+            for (String segment : segments) report.append(segment).append('\n');
             Path dir = Minecraft.getInstance().gameDirectory.toPath().resolve("fellesoptimizations");
             Path file = dir.resolve("bench-" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")) + ".txt");
             try {
