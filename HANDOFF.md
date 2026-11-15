@@ -116,6 +116,7 @@ Known limitations:
 | `api/FellesOptApi` | `exemptFromCulling(Predicate/EntityType)`, `inhibitThrottle(BooleanSupplier)` (inhibitors not consumed yet → Phase 3) |
 | `compat/SodiumOptionsPage` | Sodium `ConfigEntryPoint`, registered under entrypoint key `sodium:config_api_user` |
 | `diag/` | `FrameClock` (per-frame), `FrameStats`, `StutterDetector`/`StutterMonitor`, `Bench`, `JvmAdvisor`, `StatsReport`, `FellesOptCommand` |
+| `diag/GameplayRecorder`, `GameplayCapture` | `/fellesopt record [seconds]`: moving gameplay capture (default 60 s), frame/tick/GC/heap/chunk metrics, text and one-second CSV reports |
 | `visibility/` | `OcclusionVolume` (4096-bit set per section), `Raycaster` (voxel DDA), `Hysteresis`, `VisibilityService` (worker thread), `Visibility` (MC glue: chunk load/unload/block change) |
 | `culling/EntityCulling`, `NameTagOnly` | Entity decision logic, stats, name-tag-only path |
 | `culling/BlockEntityCulling` | Bounded vanilla block-entity renderers, near/global/breaking exemptions, independent frame lifecycle |
@@ -125,8 +126,20 @@ Known limitations:
 | `mixin/culling/entity/*` | `LevelExtractor.extractVisibleEntities` HEAD/TAIL, `isEntityVisible` RETURN, `extractEntity` RETURN; `EntityRenderDispatcher.submit` HEAD (name-tag only); `EntityRenderState` duck field; `EntityRenderer.submitNameDisplay` invoker |
 | `mixin/culling/blockentity/*` | Wraps the block-entity extraction call (also works through Sodium's replacement); dispatcher `tryExtractRenderState` HEAD |
 
-Tests: `src/test/java/...` — `CoreTests`, `DiagTests`, `OcclusionVolumeTests`, `RaycastTests`, `HysteresisTests`,
+Tests: `src/test/java/...` — `CoreTests`, `DiagTests`, `GameplayCaptureTests`, `OcclusionVolumeTests`, `RaycastTests`, `HysteresisTests`,
 harness `TestSupport`. Smoke: `src/smoke/java/dev/felle/optimizations/smoke/SmokeClient.java`.
+
+Gameplay recording was added on user request after the block-entity sub-feature. See `docs/gameplay-recording.md`.
+It uses the existing frame hook and Fabric client/server tick events, permits camera movement, preserves feature
+settings, and cannot overlap the automatic `/fellesopt bench` comparison. Commands: `/fellesopt record` (60 s),
+`record 5..600`, `record status`, `record stop` (save partial) and `record cancel` (discard). Reports are saved as
+`fellesoptimizations/record-*.txt` plus a matching one-second `.csv` in the game's directory. Remote-server TPS/MSPT
+is labelled unavailable; singleplayer records the integrated server's real tick work. No new mixins were added.
+The test suite now has 56 checks, including nine MC-free capture cases. Both smoke tasks also run a full minute of
+camera movement and check report contents, real client/server samples, cancellation, early stopping and benchmark
+mutual exclusion. No jar has been copied into Lunar; user approval is still required for that copy.
+Both extended smoke runs passed on 2026-11-15: each one-minute capture retained 1,200 client ticks, 1,200 integrated
+server ticks and 180 blocks of real-camera movement. Text reports, CSV files and all eight screenshots were inspected.
 
 ---
 

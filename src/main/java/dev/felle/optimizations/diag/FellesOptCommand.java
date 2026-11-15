@@ -2,6 +2,7 @@ package dev.felle.optimizations.diag;
 
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.context.CommandContext;
 import dev.felle.optimizations.core.Boot;
 import dev.felle.optimizations.core.Feature;
@@ -14,7 +15,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.commands.SharedSuggestionProvider;
 import net.minecraft.network.chat.Component;
 
-/** {@code /fellesopt stats | bench [cancel] | stutter | jvm | toggle <feature> <on|off>}. Client-side only. */
+/** Client-only diagnostics, fixed-camera benchmarks, gameplay recordings and feature toggles. */
 public final class FellesOptCommand {
     private FellesOptCommand() {}
 
@@ -23,6 +24,16 @@ public final class FellesOptCommand {
             .executes(ctx -> send(ctx, StatsReport.lines()))
             .then(ClientCommands.literal("stats").executes(ctx -> send(ctx, StatsReport.lines())))
             .then(ClientCommands.literal("stutter").executes(ctx -> send(ctx, StatsReport.stutterLines())))
+            .then(ClientCommands.literal("record")
+                .executes(ctx -> GameplayRecorder.start(GameplayRecorder.DEFAULT_SECONDS, chat()) ? 1 : 0)
+                .then(ClientCommands.argument("seconds", IntegerArgumentType.integer(GameplayRecorder.MIN_SECONDS, GameplayRecorder.MAX_SECONDS))
+                    .executes(ctx -> GameplayRecorder.start(IntegerArgumentType.getInteger(ctx, "seconds"), chat()) ? 1 : 0))
+                .then(ClientCommands.literal("status").executes(ctx -> { GameplayRecorder.status(chat()); return 1; }))
+                .then(ClientCommands.literal("stop").executes(ctx -> {
+                    if (!GameplayRecorder.stop()) chat().accept("No gameplay recording is running.");
+                    return 1;
+                }))
+                .then(ClientCommands.literal("cancel").executes(ctx -> { GameplayRecorder.cancel(chat()); return 1; })))
             .then(ClientCommands.literal("jvm").executes(ctx -> {
                 List<String> advice = JvmAdvisor.advise(JvmAdvisor.current());
                 return send(ctx, advice.isEmpty() ? List.of("JVM settings look fine.") : advice);

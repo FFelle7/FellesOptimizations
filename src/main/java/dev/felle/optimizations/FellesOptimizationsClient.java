@@ -5,6 +5,7 @@ import dev.felle.optimizations.core.Feature;
 import dev.felle.optimizations.core.Features;
 import dev.felle.optimizations.core.LunarEnv;
 import dev.felle.optimizations.diag.FellesOptCommand;
+import dev.felle.optimizations.diag.GameplayRecorder;
 import dev.felle.optimizations.diag.JvmAdvisor;
 import dev.felle.optimizations.diag.StatsReport;
 import dev.felle.optimizations.diag.StutterMonitor;
@@ -31,10 +32,14 @@ public final class FellesOptimizationsClient implements ClientModInitializer {
             loader.isModLoaded("sodium") ? "present" : "absent");
 
         if (Features.DIAGNOSTICS.gateOpen()) StutterMonitor.install();
+        GameplayRecorder.install();
 
         ClientChunkEvents.CHUNK_LOAD.register(Visibility::onChunkLoad);
         ClientChunkEvents.CHUNK_UNLOAD.register(Visibility::onChunkUnload);
-        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> Visibility.onDisconnect());
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
+            GameplayRecorder.disconnected();
+            Visibility.onDisconnect();
+        });
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, context) -> FellesOptCommand.register(dispatcher));
 
         ClientLifecycleEvents.CLIENT_STARTED.register(client -> {
@@ -44,6 +49,7 @@ public final class FellesOptimizationsClient implements ClientModInitializer {
             for (String advice : JvmAdvisor.advise(JvmAdvisor.current())) LOG.info("FellesOptimizations JVM advice: {}", advice);
         });
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+            GameplayRecorder.shutdown();
             Visibility.service().stop();
             StutterMonitor.logSummary();
         });

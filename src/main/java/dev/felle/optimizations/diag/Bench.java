@@ -39,6 +39,7 @@ public final class Bench {
     public static boolean start(Consumer<String> out) {
         Minecraft mc = Minecraft.getInstance();
         if (run != null) { out.accept("A benchmark is already running."); return false; }
+        if (GameplayRecorder.busy()) { out.accept("Finish or cancel the gameplay recording first."); return false; }
         if (mc.level == null) { out.accept("Join a world first."); return false; }
         if (!Features.DIAGNOSTICS.active()) { out.accept("Frame timing is not available (" + Features.DIAGNOSTICS.status() + ")."); return false; }
         List<Feature> features = new ArrayList<>();

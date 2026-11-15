@@ -20,6 +20,7 @@ public final class FrameClock {
                 frames++;
                 StutterMonitor.frame(now, delta);
                 Bench.onFrame(delta);
+                GameplayRecorder.onFrame(now, delta);
             }
             last = now;
         } catch (Throwable t) {

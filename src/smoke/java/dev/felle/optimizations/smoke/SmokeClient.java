@@ -6,6 +6,7 @@ import dev.felle.optimizations.culling.EntityCulling;
 import dev.felle.optimizations.culling.BlockEntityCulling;
 import dev.felle.optimizations.compat.FakeHaxCompat;
 import dev.felle.optimizations.diag.Bench;
+import dev.felle.optimizations.diag.GameplayRecorder;
 import dev.felle.optimizations.diag.StatsReport;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
 import java.nio.charset.StandardCharsets;
@@ -48,7 +49,7 @@ public final class SmokeClient implements ClientModInitializer {
     private static final Logger LOG = LoggerFactory.getLogger("FellesOptimizationsSmoke");
     private static final int Y = 200;
 
-    private enum Stage { WAIT_TITLE, WAIT_WORLD, SETTLE, BUILD, WAIT_ENTITIES, SAMPLE_ON, SWITCH_OFF, SAMPLE_OFF, SWITCH_ON, SAMPLE_ON_AGAIN, BLOCK_ONLY, BREAKING, RESTORE_BREAKING, WALL_OPEN, WALL_RESTORE, XRAY_ON, XRAY_OFF, COMMANDS, BENCH, DONE }
+    private enum Stage { WAIT_TITLE, WAIT_WORLD, SETTLE, BUILD, WAIT_ENTITIES, SAMPLE_ON, SWITCH_OFF, SAMPLE_OFF, SWITCH_ON, SAMPLE_ON_AGAIN, BLOCK_ONLY, BREAKING, RESTORE_BREAKING, WALL_OPEN, WALL_RESTORE, XRAY_ON, XRAY_OFF, COMMANDS, BENCH, RECORD, RECORD_STOP, RECORD_STOP_RESULT, DONE }
 
     private Stage stage = Stage.WAIT_TITLE;
     private int ticks, wait, totalTicks;
@@ -67,6 +68,8 @@ public final class SmokeClient implements ClientModInitializer {
     private Object xray;
     private boolean xrayOriginallyActive;
     private Recording recording;
+    private List<Boolean> recordFeatureStates;
+    private Path movingReport;
 
     @Override
     public void onInitializeClient() {
@@ -296,6 +299,8 @@ public final class SmokeClient implements ClientModInitializer {
                 client.player.connection.sendCommand("fellesopt stats");
                 client.player.connection.sendCommand("fellesopt jvm");
                 expect(Bench.start(line -> report.append("bench: ").append(line).append('\n')), "benchmark did not start");
+                expect(!GameplayRecorder.start(5, line -> report.append("expected recording guard: ").append(line).append('\n')),
+                    "gameplay capture must not overlap an automatic on/off benchmark");
                 stage = Stage.BENCH;
             }
             case BENCH -> {
@@ -303,6 +308,61 @@ public final class SmokeClient implements ClientModInitializer {
                 expect(report.indexOf("bench: Report written to") >= 0, "benchmark did not write a report");
                 expect(Features.ENTITY_CULLING.runtimeEnabled(), "benchmark did not restore entity culling");
                 expect(Features.BLOCK_ENTITY_CULLING.runtimeEnabled(), "benchmark did not restore block entity culling");
+                // Use the real command path for cancellation, the default one-minute capture and manual stopping.
+                client.player.connection.sendCommand("fellesopt record 5");
+                expect(GameplayRecorder.running(), "record command did not start");
+                expect(!Bench.start(line -> report.append("expected bench guard: ").append(line).append('\n')),
+                    "automatic on/off benchmark must not change features during capture");
+                client.player.connection.sendCommand("fellesopt record status");
+                client.player.connection.sendCommand("fellesopt record cancel");
+                expect(!GameplayRecorder.busy(), "record cancel did not discard the active capture");
+                recordFeatureStates = Features.ALL.stream().map(Feature::runtimeEnabled).toList();
+                client.player.connection.sendCommand("fellesopt record");
+                expect(GameplayRecorder.running(), "default one-minute record command did not start");
+                ticks = 0;
+                stage = Stage.RECORD;
+            }
+            case RECORD -> {
+                if (++ticks % 20 == 0) command(client, "tp @p " + (ticks % 40 == 0 ? "0.5" : "3.5") + " " + Y + " 0.5 -90 0");
+                if (GameplayRecorder.busy()) return;
+                var saved = GameplayRecorder.lastSaved();
+                expect(saved != null, "one-minute recording did not save");
+                if (saved != null) {
+                    var result = saved.result();
+                    expect(result.seconds() >= 60 && result.seconds() < 65, "default recording duration must be one minute: " + result.seconds());
+                    expect(result.frames().count() > 100 && result.clientTicks().count() > 100 && result.serverTicks().count() > 100,
+                        "recording must contain real frame, client-tick and integrated-server samples");
+                    expect(saved.cameraDistance() > 20, "capture must continue while the real camera moves: " + saved.cameraDistance());
+                    expect(!saved.featureStatesChanged() && recordFeatureStates.equals(Features.ALL.stream().map(Feature::runtimeEnabled).toList()),
+                        "recording must preserve feature settings");
+                    try {
+                        expect(Files.readString(saved.text()).contains("reason: completed"), "automatic completion reason missing");
+                        expect(Files.readAllLines(saved.csv()).size() == result.buckets().length + 1, "CSV must contain the full timeline");
+                    } catch (Exception e) { throw new IllegalStateException("could not inspect recording outputs", e); }
+                    movingReport = saved.text();
+                    report.append(String.format(Locale.ROOT, "record: %.3f s, %d frames, %d client ticks, %d server ticks, %.2f camera blocks; %s%n",
+                        result.seconds(), result.frames().count(), result.clientTicks().count(), result.serverTicks().count(), saved.cameraDistance(), saved.text()));
+                    screenshot(client, "fellesopt-smoke-" + runId + "-record.png");
+                }
+                client.player.connection.sendCommand("fellesopt record 10");
+                expect(GameplayRecorder.running(), "custom-duration recording did not start");
+                stage = Stage.RECORD_STOP;
+                wait = 20;
+            }
+            case RECORD_STOP -> {
+                client.player.connection.sendCommand("fellesopt record stop");
+                stage = Stage.RECORD_STOP_RESULT;
+            }
+            case RECORD_STOP_RESULT -> {
+                if (GameplayRecorder.busy()) return;
+                var saved = GameplayRecorder.lastSaved();
+                expect(saved != null && !saved.text().equals(movingReport), "manual stop must save a distinct partial report");
+                if (saved != null) {
+                    expect(saved.result().seconds() >= .5 && saved.result().seconds() < 10, "manual stop must finish before the requested duration");
+                    try { expect(Files.readString(saved.text()).contains("reason: stopped by command"), "manual stop reason missing"); }
+                    catch (Exception e) { throw new IllegalStateException("could not inspect partial report", e); }
+                    report.append("record partial: ").append(saved.text()).append('\n');
+                }
                 finish(client);
             }
             case SWITCH_OFF -> {
