@@ -58,6 +58,7 @@ public final class Boot {
             f.boot(d.enabled(), d.conflictMod(), d.safeModeBlocked());
             if (d.conflictMod() != null) LOG.info("FellesOptimizations: {} stands down because {} is installed", f.id, d.conflictMod());
         }
+        for (Setting s : Setting.ALL) s.set(config.setting(s));
         try {
             config.save(configFile, Features.ALL);
         } catch (IOException e) {
@@ -81,6 +82,22 @@ public final class Boot {
     }
 
     public static boolean configured(Feature feature) { return config == null ? feature.tier.defaultOn : config.enabled(feature); }
+
+    /** Changes a number setting now and saves it. Returns the stored (clamped) value. */
+    public static synchronized int persistSetting(Setting setting, int value) {
+        int stored = setting.set(value);
+        if (config == null) return stored;
+        config.setSetting(setting.key, stored);
+        try {
+            config.save(configFile, Features.ALL);
+        } catch (IOException e) {
+            LOG.warn("FellesOptimizations: could not save {}", configFile, e);
+        }
+        return stored;
+    }
+
+    /** The directory holding {@code fellesoptimizations.json}, or null before boot. */
+    public static Path configDir() { return configFile == null ? null : configFile.getParent(); }
 
     public static List<Feature> features() { return Features.ALL; }
 }

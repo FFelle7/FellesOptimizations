@@ -55,7 +55,83 @@ public final class Features {
         .runtimeSwitchable()
         .build();
 
-    public static final List<Feature> ALL = List.of(DIAGNOSTICS, VISIBILITY, ENTITY_CULLING, BLOCK_ENTITY_CULLING);
+    /** Particles inside blocks the camera cannot see are not extracted. */
+    public static final Feature PARTICLE_CULLING = Feature.builder("particle_culling", Tier.SAFE)
+        .description("Skips particles inside blocks that are hidden behind solid blocks.")
+        .mixins("culling.particle")
+        .requires(VISIBILITY)
+        .runtimeSwitchable()
+        .build();
+
+    /** Sign text on the side of the board that faces away from the camera is not built. */
+    public static final Feature SIGN_TEXT_CULLING = Feature.builder("sign_text_culling", Tier.SAFE)
+        .description("Skips sign text on the side of the board facing away from you; the board hides it anyway.")
+        .conflicts(MORE_CULLING)
+        .mixins("culling.signtext")
+        .runtimeSwitchable()
+        .build();
+
+    public static final Feature SIGN_TEXT_DISTANCE = Feature.builder("sign_text_distance", Tier.VISUAL)
+        .description("Hides sign text further away than sign_text_distance blocks (default 32), where it is unreadable.")
+        .conflicts(MORE_CULLING)
+        .mixins("culling.signdistance")
+        .runtimeSwitchable()
+        .build();
+
+    /** Invisible, empty armour stands with a visible name (holograms) submit only their name tag. */
+    public static final Feature HOLOGRAM_FAST_PATH = Feature.builder("hologram_fast_path", Tier.SAFE)
+        .description("Invisible, empty armour stands showing a name (holograms) draw only that name, skipping the model work.")
+        .requires(ENTITY_CULLING)
+        .runtimeSwitchable()
+        .build();
+
+    public static final Feature ENTITY_BUDGET = Feature.builder("entity_budget", Tier.VISUAL)
+        .description("Draws only the nearest entity_budget entities in view (default 150). Players, bosses and glowing entities always draw.")
+        .mixins("culling.budget")
+        .runtimeSwitchable()
+        .build();
+
+    /** Mobs the server controls skip the client crowding scan when it cannot find the local player. */
+    public static final Feature CLIENT_PUSH_SKIP = Feature.builder("client_push_skip", Tier.SAFE)
+        .description("Skips the client-side crowding scan of server-controlled mobs that are not touching you; it could only ever find you.")
+        .mixins("sim.push")
+        .runtimeSwitchable()
+        .build();
+
+    public static final Feature HIDDEN_ENTITY_TICKS = Feature.builder("hidden_entity_ticks", Tier.VISUAL)
+        .description("Mobs hidden behind walls and far away run their client tick less often; positions keep updating every tick.")
+        .mixins("sim.hiddenticks")
+        .requires(ENTITY_CULLING)
+        .runtimeSwitchable()
+        .build();
+
+    /** Particles reuse their light value within one client tick. */
+    public static final Feature PARTICLE_LIGHT_CACHE = Feature.builder("particle_light_cache", Tier.SAFE)
+        .description("Particles look up their light once per tick instead of every frame.")
+        .mixins("render.particlelight")
+        .runtimeSwitchable()
+        .build();
+
+    public static final Feature DROPPED_ITEM_LOD = Feature.builder("dropped_item_lod", Tier.VISUAL)
+        .description("Dropped stacks further away than dropped_item_lod_distance blocks (default 16) draw one item model instead of up to five.")
+        .mixins("render.itemlod")
+        .runtimeSwitchable()
+        .build();
+
+    /** Background world-generation workers run one step below the render thread. */
+    public static final Feature WORKER_PRIORITY = Feature.builder("worker_priority", Tier.SAFE)
+        .description("Runs Minecraft's background worker threads one priority step below the render and server threads.")
+        .runtimeSwitchable()
+        .build();
+
+    public static final Feature SERVER_GOVERNOR = Feature.builder("server_governor", Tier.AGGRESSIVE)
+        .description("Singleplayer: lowers the simulation distance while the world can't keep 20 ticks per second, and restores it afterwards.")
+        .runtimeSwitchable()
+        .build();
+
+    public static final List<Feature> ALL = List.of(DIAGNOSTICS, VISIBILITY, ENTITY_CULLING, BLOCK_ENTITY_CULLING, PARTICLE_CULLING,
+        SIGN_TEXT_CULLING, SIGN_TEXT_DISTANCE, HOLOGRAM_FAST_PATH, ENTITY_BUDGET, CLIENT_PUSH_SKIP, HIDDEN_ENTITY_TICKS,
+        PARTICLE_LIGHT_CACHE, DROPPED_ITEM_LOD, WORKER_PRIORITY, SERVER_GOVERNOR);
 
     public static Feature byId(String id) {
         for (Feature f : ALL) if (f.id.equals(id)) return f;

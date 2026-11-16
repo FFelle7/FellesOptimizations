@@ -20,7 +20,7 @@ import java.util.function.Consumer;
  */
 public final class VisibilityService {
     /** Separate maps retain all 64 identity bits, including negative and distant BlockPos coordinates. */
-    public enum ConsumerKey { ENTITY, BLOCK_ENTITY, PARTICLE_SECTION }
+    public enum ConsumerKey { ENTITY, BLOCK_ENTITY, PARTICLE }
     /** Targets nobody asked about for this long are dropped. */
     public static final long EVICT_MILLIS = 1000;
     /** A result counts only if the camera has moved less than this many blocks since it was taken. */

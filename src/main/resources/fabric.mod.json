@@ -11,7 +11,8 @@
     "client": ["dev.felle.optimizations.FellesOptimizationsClient"],
     "sodium:config_api_user": ["dev.felle.optimizations.compat.SodiumOptionsPage"]
   },
-  "mixins": ["fellesoptimizations.core.mixins.json", "fellesoptimizations.culling.mixins.json"],
+  "mixins": ["fellesoptimizations.core.mixins.json", "fellesoptimizations.culling.mixins.json", "fellesoptimizations.render.mixins.json",
+    "fellesoptimizations.sim.mixins.json"],
   "depends": {
     "fabricloader": ">=0.20.1",
     "minecraft": "~26.3",

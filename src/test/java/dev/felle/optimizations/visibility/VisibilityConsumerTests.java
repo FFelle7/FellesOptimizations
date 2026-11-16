@@ -14,14 +14,14 @@ public final class VisibilityConsumerTests {
             s.submit(v -> { for (int y = 60; y < 70; y++) for (int z = -3; z <= 3; z++) v.setBlock(5, y, z, true); });
             s.hidden(ConsumerKey.ENTITY, -1, 9, 64, 0, 10, 65, 1, 1000);
             s.hidden(ConsumerKey.BLOCK_ENTITY, -1, 2, 64, 0, 3, 65, 1, 1000);
-            s.hidden(ConsumerKey.PARTICLE_SECTION, -1, 9, 64, 0, 10, 65, 1, 1000);
+            s.hidden(ConsumerKey.PARTICLE, -1, 9, 64, 0, 10, 65, 1, 1000);
             s.endFrame(1000);
             s.runPass(1000);
             s.runPass(1001);
             check(s.targetCount() == 3, "three distinct targets");
             check(s.hidden(ConsumerKey.ENTITY, -1, 9, 64, 0, 10, 65, 1, 1002), "hidden entity");
             check(!s.hidden(ConsumerKey.BLOCK_ENTITY, -1, 2, 64, 0, 3, 65, 1, 1002), "visible block entity");
-            check(s.hidden(ConsumerKey.PARTICLE_SECTION, -1, 9, 64, 0, 10, 65, 1, 1002), "hidden section");
+            check(s.hidden(ConsumerKey.PARTICLE, -1, 9, 64, 0, 10, 65, 1, 1002), "hidden particle block");
         });
         t.test("all 64 identity bits are retained", () -> {
             VisibilityService s = new VisibilityService(error -> { });

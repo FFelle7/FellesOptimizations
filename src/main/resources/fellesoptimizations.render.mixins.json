@@ -1,0 +1,12 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "dev.felle.optimizations.mixin.render",
+  "plugin": "dev.felle.optimizations.core.MixinGate",
+  "compatibilityLevel": "JAVA_25",
+  "client": [
+    "particlelight.ParticleLightMixin",
+    "itemlod.ItemEntityRendererLodMixin"
+  ],
+  "injectors": { "defaultRequire": 1 }
+}

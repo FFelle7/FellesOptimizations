@@ -35,18 +35,28 @@ public final class Bench {
 
     public static boolean running() { return run != null; }
 
-    /** Starts a run; messages go to {@code out}. Returns false (after explaining why) when it cannot start. */
+    /** True when {@code f} can be switched off and on by a benchmark right now. */
+    public static boolean benchable(Feature f) {
+        return f.runtimeSwitchable && f.gateOpen() && f.allMixinsApplied() && f.failure() == null;
+    }
+
+    /** Benchmarks every switchable feature that is currently on. */
     public static boolean start(Consumer<String> out) {
+        List<Feature> features = new ArrayList<>();
+        for (Feature f : Features.ALL) if (benchable(f) && f.runtimeEnabled()) features.add(f);
+        return start(out, features);
+    }
+
+    /** Starts a run for {@code features}; messages go to {@code out}. Returns false (after explaining why) when it cannot start. */
+    public static boolean start(Consumer<String> out, List<Feature> requested) {
         Minecraft mc = Minecraft.getInstance();
         if (run != null) { out.accept("A benchmark is already running."); return false; }
         if (GameplayRecorder.busy()) { out.accept("Finish or cancel the gameplay recording first."); return false; }
         if (mc.level == null) { out.accept("Join a world first."); return false; }
         if (!Features.DIAGNOSTICS.active()) { out.accept("Frame timing is not available (" + Features.DIAGNOSTICS.status() + ")."); return false; }
         List<Feature> features = new ArrayList<>();
-        for (Feature f : Features.ALL) {
-            if (f.runtimeSwitchable && f.gateOpen() && f.allMixinsApplied() && f.failure() == null) features.add(f);
-        }
-        if (features.isEmpty()) { out.accept("No feature can be switched at runtime right now."); return false; }
+        for (Feature f : requested) if (benchable(f)) features.add(f);
+        if (features.isEmpty()) { out.accept("No requested feature can be switched at runtime right now."); return false; }
         run = new Run(features, mc.gameRenderer.mainCamera().position(), out);
         double seconds = features.size() * ROUNDS * 2 * (SEGMENT_NANOS / 1e9 + 0.5);
         out.accept(String.format(Locale.ROOT, "Benchmark started for %d feature(s), about %.0f s. Keep the camera still; moving it cancels the run.",

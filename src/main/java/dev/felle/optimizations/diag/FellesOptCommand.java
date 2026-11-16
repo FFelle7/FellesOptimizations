@@ -7,6 +7,9 @@ import com.mojang.brigadier.context.CommandContext;
 import dev.felle.optimizations.core.Boot;
 import dev.felle.optimizations.core.Feature;
 import dev.felle.optimizations.core.Features;
+import dev.felle.optimizations.core.Setting;
+import dev.felle.optimizations.sim.Pregen;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
@@ -15,7 +18,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.commands.SharedSuggestionProvider;
 import net.minecraft.network.chat.Component;
 
-/** Client-only diagnostics, fixed-camera benchmarks, gameplay recordings and feature toggles. */
+/** Client-only diagnostics, fixed-camera benchmarks, gameplay recordings, feature toggles, settings and tools. */
 public final class FellesOptCommand {
     private FellesOptCommand() {}
 
@@ -43,12 +46,64 @@ public final class FellesOptCommand {
                 .then(ClientCommands.literal("cancel").executes(ctx -> {
                     Bench.cancel("cancelled by command");
                     return 1;
-                })))
+                }))
+                .then(ClientCommands.literal("all").executes(ctx -> {
+                    List<Feature> all = new ArrayList<>();
+                    for (Feature f : Features.ALL) if (Bench.benchable(f)) all.add(f);
+                    return Bench.start(chat(), all) ? 1 : 0;
+                }))
+                .then(ClientCommands.argument("feature", StringArgumentType.word())
+                    .suggests((ctx, b) -> SharedSuggestionProvider.suggest(Features.ALL.stream().filter(Bench::benchable).map(f -> f.id), b))
+                    .executes(ctx -> {
+                        Feature f = Features.byId(StringArgumentType.getString(ctx, "feature"));
+                        if (f == null) {
+                            ctx.getSource().sendError(Component.literal("Unknown feature."));
+                            return 0;
+                        }
+                        return Bench.start(chat(), List.of(f)) ? 1 : 0;
+                    })))
             .then(ClientCommands.literal("toggle")
                 .then(ClientCommands.argument("feature", StringArgumentType.word())
                     .suggests((ctx, b) -> SharedSuggestionProvider.suggest(Features.ALL.stream().filter(f -> !f.internal).map(f -> f.id), b))
                     .then(ClientCommands.literal("on").executes(ctx -> toggle(ctx, true)))
-                    .then(ClientCommands.literal("off").executes(ctx -> toggle(ctx, false))))));
+                    .then(ClientCommands.literal("off").executes(ctx -> toggle(ctx, false)))))
+            .then(ClientCommands.literal("settings").executes(ctx -> {
+                List<String> lines = new ArrayList<>();
+                for (Setting s : Setting.ALL) lines.add(s.description + " Now " + s.get() + " (" + s.min + "-" + s.max + ", default " + s.defaultValue + ").");
+                return send(ctx, lines);
+            }))
+            .then(ClientCommands.literal("set")
+                .then(ClientCommands.argument("setting", StringArgumentType.word())
+                    .suggests((ctx, b) -> SharedSuggestionProvider.suggest(Setting.ALL.stream().map(s -> s.key), b))
+                    .then(ClientCommands.argument("value", IntegerArgumentType.integer())
+                        .executes(ctx -> {
+                            Setting s = Setting.byKey(StringArgumentType.getString(ctx, "setting"));
+                            if (s == null) {
+                                ctx.getSource().sendError(Component.literal("Unknown setting. See /fellesopt settings."));
+                                return 0;
+                            }
+                            int stored = Boot.persistSetting(s, IntegerArgumentType.getInteger(ctx, "value"));
+                            ctx.getSource().sendFeedback(Component.literal(s.key + " is now " + stored));
+                            return 1;
+                        }))))
+            .then(ClientCommands.literal("preset")
+                .executes(ctx -> send(ctx, PerformancePreset.show()))
+                .then(ClientCommands.literal("apply").executes(ctx -> send(ctx, PerformancePreset.apply())))
+                .then(ClientCommands.literal("undo").executes(ctx -> send(ctx, PerformancePreset.undo()))))
+            .then(ClientCommands.literal("pregen")
+                .then(ClientCommands.literal("stop").executes(ctx -> { Pregen.stop(chat()); return 1; }))
+                .then(ClientCommands.literal("status").executes(ctx -> send(ctx, List.of(Pregen.status()))))
+                .then(ClientCommands.argument("radius", IntegerArgumentType.integer(1, 128)).executes(ctx -> {
+                    Minecraft mc = Minecraft.getInstance();
+                    var server = mc.getSingleplayerServer();
+                    if (server == null || mc.player == null) {
+                        ctx.getSource().sendError(Component.literal("Pre-generation only works in singleplayer."));
+                        return 0;
+                    }
+                    var chunk = mc.player.chunkPosition();
+                    var dimension = mc.player.level().dimension();
+                    return Pregen.start(server, dimension, chunk.x(), chunk.z(), IntegerArgumentType.getInteger(ctx, "radius"), chat()) ? 1 : 0;
+                }))));
     }
 
     private static int toggle(CommandContext<FabricClientCommandSource> ctx, boolean on) {
@@ -72,11 +127,13 @@ public final class FellesOptCommand {
         return 1;
     }
 
-    /** Chat output usable after the command returned (the benchmark reports later). */
+    /** Chat output usable after the command returned and from other threads (it hops to the render thread). */
     private static Consumer<String> chat() {
         return text -> {
             Minecraft mc = Minecraft.getInstance();
-            if (mc.player != null) mc.player.sendSystemMessage(Component.literal("[FellesOpt] " + text));
+            mc.execute(() -> {
+                if (mc.player != null) mc.player.sendSystemMessage(Component.literal("[FellesOpt] " + text));
+            });
         };
     }
 }

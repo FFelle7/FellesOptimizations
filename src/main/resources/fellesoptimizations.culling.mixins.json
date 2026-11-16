@@ -11,7 +11,12 @@
     "entity.EntityRenderStateMixin",
     "entity.EntityRendererInvoker",
     "blockentity.LevelExtractorBlockEntityMixin",
-    "blockentity.BlockEntityRenderDispatcherMixin"
+    "blockentity.BlockEntityRenderDispatcherMixin",
+    "particle.ParticleEngineFrameMixin",
+    "particle.QuadParticleGroupMixin",
+    "signtext.SignTextSideMixin",
+    "signdistance.SignTextDistanceMixin",
+    "budget.LevelExtractorBudgetMixin"
   ],
   "injectors": { "defaultRequire": 1 }
 }

@@ -124,6 +124,38 @@ public final class CoreTests {
             check(!fixed.setRuntimeEnabled(true), "cannot be switched on at runtime");
         });
 
+        t.test("number settings: defaults, clamping, junk ignored, round trip", () -> {
+            FeatureConfig c = FeatureConfig.parse("{\"settings\":{\"entity_budget\":-5,\"sign_text_distance\":64,\"pregen_parallel\":\"x\"}}", false);
+            check(c.setting(Setting.ENTITY_BUDGET) == Setting.ENTITY_BUDGET.min, "clamped up to the minimum");
+            check(c.setting(Setting.SIGN_TEXT_DISTANCE) == 64, "value read");
+            check(c.setting(Setting.PREGEN_PARALLEL) == Setting.PREGEN_PARALLEL.defaultValue, "junk value keeps default");
+            Path dir = Files.createTempDirectory("fo-settings");
+            Path file = dir.resolve("fellesoptimizations.json");
+            c.setSetting("dropped_item_lod_distance", 24);
+            c.save(file, Features.ALL);
+            FeatureConfig back = FeatureConfig.load(file);
+            check(back.setting(Setting.ITEM_LOD_DISTANCE) == 24, "saved value read back");
+            check(back.setting(Setting.SIGN_TEXT_DISTANCE) == 64, "other value kept");
+            check(Files.readString(file).contains("\"hidden_entity_tick_interval\": 4"), "defaults written so they can be edited");
+        });
+
+        t.test("new features: tiers, defaults and mixin packages", () -> {
+            check(Features.PARTICLE_CULLING.tier == Tier.SAFE && Features.SIGN_TEXT_CULLING.tier == Tier.SAFE
+                && Features.CLIENT_PUSH_SKIP.tier == Tier.SAFE && Features.PARTICLE_LIGHT_CACHE.tier == Tier.SAFE
+                && Features.HOLOGRAM_FAST_PATH.tier == Tier.SAFE && Features.WORKER_PRIORITY.tier == Tier.SAFE, "safe ones");
+            check(Features.SIGN_TEXT_DISTANCE.tier == Tier.VISUAL && Features.ENTITY_BUDGET.tier == Tier.VISUAL
+                && Features.HIDDEN_ENTITY_TICKS.tier == Tier.VISUAL && Features.DROPPED_ITEM_LOD.tier == Tier.VISUAL, "visual ones");
+            check(Features.SERVER_GOVERNOR.tier == Tier.AGGRESSIVE, "governor is aggressive");
+            for (Feature f : Features.ALL) {
+                if (!f.internal) check(f.runtimeSwitchable, f.id + " should be switchable at runtime");
+            }
+            check(Features.forMixin("dev.felle.optimizations.mixin.culling.signtext.SignTextSideMixin") == Features.SIGN_TEXT_CULLING, "sign side");
+            check(Features.forMixin("dev.felle.optimizations.mixin.culling.signdistance.SignTextDistanceMixin") == Features.SIGN_TEXT_DISTANCE, "sign distance");
+            check(Features.forMixin("dev.felle.optimizations.mixin.sim.push.LivingEntityPushMixin") == Features.CLIENT_PUSH_SKIP, "push");
+            check(Features.forMixin("dev.felle.optimizations.mixin.render.particlelight.ParticleLightMixin") == Features.PARTICLE_LIGHT_CACHE, "light");
+            check(Features.SIGN_TEXT_CULLING.conflicts.contains("moreculling"), "sign text stands down for More Culling");
+        });
+
         t.test("crash guard: marker left behind means safe mode next launch", () -> {
             Path dir = Files.createTempDirectory("fo-guard");
             CrashGuard first = new CrashGuard(dir.resolve("fellesoptimizations.boot"));

@@ -1,0 +1,12 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "dev.felle.optimizations.mixin.sim",
+  "plugin": "dev.felle.optimizations.core.MixinGate",
+  "compatibilityLevel": "JAVA_25",
+  "client": [
+    "push.LivingEntityPushMixin",
+    "hiddenticks.ClientLevelTickMixin"
+  ],
+  "injectors": { "defaultRequire": 1 }
+}

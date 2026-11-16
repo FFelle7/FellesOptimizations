@@ -1,6 +1,7 @@
 package dev.felle.optimizations.mixin.culling.entity;
 
 import dev.felle.optimizations.culling.EntityCulling;
+import dev.felle.optimizations.culling.HologramFastPath;
 import dev.felle.optimizations.culling.NameTagOnly;
 import net.minecraft.client.Camera;
 import net.minecraft.client.DeltaTracker;
@@ -40,6 +41,8 @@ public abstract class LevelExtractorEntityMixin {
     @Inject(method = "extractEntity", at = @At("RETURN"))
     private void fellesopt$markNameTagOnly(Entity entity, float partialTickTime, CallbackInfoReturnable<EntityRenderState> cir) {
         EntityRenderState state = cir.getReturnValue();
-        if (state instanceof NameTagOnly marker) marker.fellesopt$setNameTagOnly(EntityCulling.nameTagOnly(entity));
+        if (state instanceof NameTagOnly marker) {
+            marker.fellesopt$setNameTagOnly(EntityCulling.nameTagOnly(entity) || HologramFastPath.applies(entity, state));
+        }
     }
 }

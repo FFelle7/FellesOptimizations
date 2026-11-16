@@ -25,6 +25,7 @@ public final class FeatureConfig {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
     private final Map<String, Boolean> values = new LinkedHashMap<>();
+    private final Map<String, Integer> settings = new LinkedHashMap<>();
     private String loadProblem;
 
     public static FeatureConfig load(Path file) {
@@ -34,6 +35,7 @@ public final class FeatureConfig {
             config.parse(Files.readString(file, StandardCharsets.UTF_8));
         } catch (Exception e) {
             config.values.clear();
+            config.settings.clear();
             config.loadProblem = e.toString();
             try {
                 Files.move(file, file.resolveSibling(file.getFileName() + ".broken"), StandardCopyOption.REPLACE_EXISTING);
@@ -51,6 +53,7 @@ public final class FeatureConfig {
         } catch (RuntimeException e) {
             if (!lenient) throw e;
             config.values.clear();
+            config.settings.clear();
             config.loadProblem = e.toString();
         }
         return config;
@@ -60,13 +63,29 @@ public final class FeatureConfig {
         JsonElement root = JsonParser.parseString(json);
         if (!root.isJsonObject()) throw new IllegalArgumentException("config root is not an object");
         JsonElement features = root.getAsJsonObject().get("features");
-        if (features == null) return;
-        if (!features.isJsonObject()) throw new IllegalArgumentException("\"features\" is not an object");
-        for (Map.Entry<String, JsonElement> e : features.getAsJsonObject().entrySet()) {
-            JsonElement v = e.getValue();
-            if (v.isJsonPrimitive() && v.getAsJsonPrimitive().isBoolean()) values.put(e.getKey(), v.getAsBoolean());
+        if (features != null) {
+            if (!features.isJsonObject()) throw new IllegalArgumentException("\"features\" is not an object");
+            for (Map.Entry<String, JsonElement> e : features.getAsJsonObject().entrySet()) {
+                JsonElement v = e.getValue();
+                if (v.isJsonPrimitive() && v.getAsJsonPrimitive().isBoolean()) values.put(e.getKey(), v.getAsBoolean());
+            }
+        }
+        JsonElement numbers = root.getAsJsonObject().get("settings");
+        if (numbers != null && numbers.isJsonObject()) {
+            for (Map.Entry<String, JsonElement> e : numbers.getAsJsonObject().entrySet()) {
+                JsonElement v = e.getValue();
+                if (v.isJsonPrimitive() && v.getAsJsonPrimitive().isNumber()) settings.put(e.getKey(), (int) Math.round(v.getAsDouble()));
+            }
         }
     }
+
+    /** The configured number for {@code setting}, clamped to its range, or its default when the file has none. */
+    public int setting(Setting setting) {
+        Integer v = settings.get(setting.key);
+        return v == null ? setting.defaultValue : setting.clamp(v);
+    }
+
+    public void setSetting(String key, int value) { settings.put(key, value); }
 
     /** The configured value, or the tier default when the file does not mention the feature. */
     public boolean enabled(Feature feature) {
@@ -90,6 +109,10 @@ public final class FeatureConfig {
         }
         for (Map.Entry<String, Boolean> e : values.entrySet()) if (!f.has(e.getKey())) f.addProperty(e.getKey(), e.getValue());
         root.add("features", f);
+        JsonObject s = new JsonObject();
+        for (Setting setting : Setting.ALL) s.addProperty(setting.key, setting(setting));
+        for (Map.Entry<String, Integer> e : settings.entrySet()) if (!s.has(e.getKey())) s.addProperty(e.getKey(), e.getValue());
+        root.add("settings", s);
         return GSON.toJson(root);
     }
 

@@ -121,6 +121,11 @@ Known limitations:
 | `culling/EntityCulling`, `NameTagOnly` | Entity decision logic, stats, name-tag-only path |
 | `culling/BlockEntityCulling` | Bounded vanilla block-entity renderers, near/global/breaking exemptions, independent frame lifecycle |
 | `compat/FakeHaxCompat` | Optional reflection: both cullers stand down during FakeHax Xray |
+| `core/Setting` | Number settings (`"settings"` in the config), clamped, editable with `/fellesopt set` |
+| `culling/ParticleCulling`, `SignSides`, `SignTextCulling`, `HologramFastPath`, `EntityBudget`, `BudgetSelect` | Section 5b culling features |
+| `render/ParticleLightCache`, `DroppedItemLod` | Section 5b render features |
+| `sim/ClientTicks`, `ClientPushSkip`, `HiddenEntityTicks`, `WorkerPriority`, `GovernorPolicy`, `ServerGovernor`, `SpiralIterator`, `Pregen` | Section 5b tick, thread and singleplayer features |
+| `diag/PerformancePreset` | `/fellesopt preset` |
 | `mixin/core/diag/MinecraftFrameMixin` | `Minecraft.runTick` TAIL → frame clock |
 | `mixin/culling/visibility/ClientLevelBlockMixin` | `ClientLevel.setBlocksDirty` HEAD → block changes |
 | `mixin/culling/entity/*` | `LevelExtractor.extractVisibleEntities` HEAD/TAIL, `isEntityVisible` RETURN, `extractEntity` RETURN; `EntityRenderDispatcher.submit` HEAD (name-tag only); `EntityRenderState` duck field; `EntityRenderer.submitNameDisplay` invoker |
@@ -292,14 +297,76 @@ Conflicts: `enhancedblockentities`.
 
 ---
 
+## 5b. Gap-analysis batch (2026-11-16)
+
+A gap analysis against every optimization mod listed 29 methods missing from this plan (full table in the plan file
+`C:\Users\felix\.claude\plans\look-what-we-discussed-tidy-raven.md`). The user dropped item 5 (testing the Vulkan
+renderer) and asked for everything buildable now. Built in this batch, all original code, each its own runtime-switchable
+feature with its own mixin package:
+
+| Feature | Tier | Hook (verified against 26.3) | Notes |
+|---|---|---|---|
+| `client_push_skip` | SAFE | `LivingEntity.pushEntities` HEAD | On the client `EntitySelector.pushableBy` keeps only the local player, and the local player's own scan excludes itself. So the scan is skipped exactly when the local player's box does not intersect the pusher's box: identical result. |
+| `particle_light_cache` | SAFE | `Particle.getLightCoords` HEAD/RETURN | One lookup per particle per block per client tick (`sim/ClientTicks`). Subclasses calling `super` get the cached base value. |
+| `particle_culling` | SAFE | `ParticleEngine.extract` HEAD/TAIL, `@WrapOperation` on `Frustum.pointInFrustum` in `QuadParticleGroup.extractRenderState` | Visibility per block (box widened 0.25), `ConsumerKey.PARTICLE`. Blocks within 3 blocks of the camera never culled. Does not touch `createParticle` (FellesVisuals). |
+| `sign_text_culling` | SAFE | `AbstractSignRenderer.extractRenderState` TAIL (full descriptor) | `SignSides`: drops the far side only when the camera is ≥ 0.3 blocks off the board plane and within 60° of its normal; a unit test proves every sight line to the dropped text passes through the board. Convention checked against vanilla `getSlotPlayerIsFacing`. |
+| `sign_text_distance` | VISUAL | same method, separate mixin | Setting `sign_text_distance` (32). |
+| `hologram_fast_path` | SAFE | existing `extractEntity` RETURN marker | Invisible armour stands with no equipment, no fire, leash, outline, glow or shadow, invisible to the player, go down the name-tag-only path. Requires `entity_culling` (it owns the marker and submit hook). |
+| `dropped_item_lod` | VISUAL | `ItemEntityRenderer.extractRenderState` TAIL | `count = 1` beyond `dropped_item_lod_distance` (16). |
+| `entity_budget` | VISUAL | `LevelExtractor.extractVisibleEntities` HEAD/TAIL, `isEntityVisible` RETURN | Nearest `entity_budget` (150) in-frustum entities; players, camera vehicle, bosses, leashed, glowing and API-exempt entities always draw. Relies on entity culling's RETURN injector running first (same config, listed first). |
+| `hidden_entity_ticks` | VISUAL | `@WrapOperation` on `Entity.tick()` in `ClientLevel.tickNonPassenger` | `commonTick()` (old pos, interpolation, tick count) still runs every tick, so positions stay exact. Only mobs culled last frame and ≥ `hidden_entity_tick_distance` (16) away; every `hidden_entity_tick_interval` (4) ticks, spread by entity id. |
+| `worker_priority` | SAFE | none (thread scan every 60 client ticks) | `Worker-Main-*` threads at NORM go to NORM-1; anything set by someone else is left alone. Not measurable with the static bench: needs a generation-heavy recording. |
+| `server_governor` | AGGRESSIVE | Fabric `ServerTickEvents.END_SERVER_TICK` | Integrated server only. `GovernorPolicy`: > 45 ms for 5 s lowers one step, < 30 ms for 20 s raises one step, 10 s cooldown, floor `server_governor_min_distance` (5), never above the player's option. Vanilla only re-applies the option when it changes, so the value sticks. |
+| `/fellesopt pregen <radius> / stop / status` | command | `addTicketAndLoadWithRadius` | Own unregistered `TicketType(6000, FLAG_LOADING)`: not persisted, never equal to a vanilla type, removed as each chunk completes. **Do not use `PLAYER_LOADING`**: `DistanceManager` special-cases it and the throttler could stall player loading. Pauses while ticks average > 40 ms; `pregen_parallel` (8) in flight. |
+| `/fellesopt preset [apply/undo]` | command | vanilla `Options` | Entity shadows off, biome blend ≤ 1, simulation distance ≤ 8, idle FPS limit = AFK. Undo file `config/fellesoptimizations-preset-undo.json`. |
+
+Verified on 2026-11-16 (nothing copied into Lunar yet; the user's Lunar test is still owed):
+- `gradlew build check`: 69 checks pass (new `CullingLogicTests`, `SimTests`, settings and registry cases in `CoreTests`).
+- `runSmokeClient` and `runFullStackSmokeClient` both PASS, 0 disabled by failure. New stages cover every feature above:
+  hidden particle cluster culled while the visible one never is, the sign's back text dropped, the hologram on the fast
+  path, push scans skipped (and kept for a pig touching the player), budget 2 hiding the third-nearest entity, the hidden
+  pig's tick throttled with its position intact, the far stack drawn once, the governor steering without lowering a fast
+  world, `pregen 2` finishing 25 chunks, and `preset apply/undo` restoring the options. Screenshots inspected.
+- Benchmarks in the smoke scene (few entities and particles) show no measurable change for the new features: Sodium dev
+  client particle culling +1.8%, light cache -0.1%; full stack all within ±0.1% except block entities +2.6%. These
+  features target crowded scenes (mob farms, particle-heavy areas, sign walls, hologram hubs) that the smoke scene does
+  not contain. **Still to do: a crowded-scene measurement** (or the user's Lunar bench in such a place) before claiming gains.
+
+Also new: number settings (`core/Setting`, `"settings"` in the config file, `/fellesopt settings`, `/fellesopt set <key> <value>`);
+`/fellesopt bench` now benchmarks the features that are on, `bench all` everything switchable, `bench <feature>` one.
+The command's chat output now hops to the render thread (pre-generation reports from the server thread).
+
+### Backlog (not built yet), placed by phase
+Items marked *(verify)* were not checked against the 26.3 sources.
+
+- **Phase 2b:** particle collision skip for particles in hidden blocks (VISUAL; wrap `Entity.collideBoundingBox` in
+  `Particle.move`, verified to exist); leaf and item-frame culling (already planned); block-shape face culling from More
+  Culling (needs a Sodium hook outside the three forbidden classes) *(verify)*.
+- **Phase 3:** crowd detail levels for far players and mobs at render-state level, never touching player layers
+  (FellesVisuals owns them) *(verify)*; render-resolution scaling *(verify; interacts with FellesVisuals' post effects)*;
+  spreading incoming chunk packets over frames (`PacketProcessor.processQueuedPackets`, `ChunkBatchSizeCalculator` aims
+  at ~7 ms per batch; experimental); reusing unchanged block-entity render states *(verify)*; map atlas (vanilla uses one
+  texture per map) *(verify)*; fewer ambient block samples per tick (`ClientLevel.animateTick`, 2 × 667 samples; VISUAL);
+  duplicate-sound throttling *(verify)*; GC stutter tagging on Lunar (sub-ms pauses read as 0) and a tested JVM profile.
+- **Phase 5:** XP orb and item merging (AGGRESSIVE) *(verify)*; idle block-entity client ticks *(verify)*; faster redstone
+  wire after Alternate Current, AGGRESSIVE because update order differs (26.3 has `RedstoneWireEvaluator` and an
+  experimental evaluator already) *(verify licence)*.
+- **Phase 6:** idle and ahead-of-travel pre-generation on top of `sim/Pregen`; faster structure layout (Structure Layout
+  Optimizer) *(verify licence)*; structure search off the main thread (Async Locator) *(verify licence)*; background save
+  on quit.
+- **Phase 8:** preparing entity render states on worker threads (research only; may prove impossible).
+- **Dropped by the user:** testing the Vulkan renderer that 26.3 ships.
+
+---
+
 ## 6. Rough progress
 
 | Phase | Status | Share of total work (estimate) |
 |---|---|---|
 | 0 Skeleton + Lunar | done | ~2% |
 | 1 Core framework | done | ~10% |
-| 2 Culling | entities done; block entities implemented (Lunar gate pending); particles, leaves/frames left | ~15% (estimate) |
-| 3 Frame pacing | not started | ~10% |
+| 2 Culling | entities, block entities, particles, sign text, holograms, budget done; leaves/frames left | ~15% (estimate) |
+| 3 Frame pacing | not started (5b added item LOD, light cache, hidden ticks, worker priority) | ~10% |
 | 4 Memory | not started | ~8% |
 | 5 Lithium port | not started | ~30% |
 | 6 Singleplayer world | not started | ~8% |

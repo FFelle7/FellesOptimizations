@@ -87,7 +87,9 @@ tasks.named('test') { enabled = false }
     hysteresisTest: 'dev.felle.optimizations.visibility.HysteresisTests',
     visibilityConsumerTest: 'dev.felle.optimizations.visibility.VisibilityConsumerTests',
     diagnosticsTest: 'dev.felle.optimizations.diag.DiagTests',
-    gameplayCaptureTest: 'dev.felle.optimizations.diag.GameplayCaptureTests'
+    gameplayCaptureTest: 'dev.felle.optimizations.diag.GameplayCaptureTests',
+    cullingLogicTest: 'dev.felle.optimizations.culling.CullingLogicTests',
+    simTest: 'dev.felle.optimizations.sim.SimTests'
 ].each { taskName, entryPoint ->
     tasks.register(taskName, JavaExec) {
         group = 'verification'

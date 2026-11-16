@@ -9,11 +9,18 @@ import dev.felle.optimizations.diag.GameplayRecorder;
 import dev.felle.optimizations.diag.JvmAdvisor;
 import dev.felle.optimizations.diag.StatsReport;
 import dev.felle.optimizations.diag.StutterMonitor;
+import dev.felle.optimizations.sim.ClientTicks;
+import dev.felle.optimizations.sim.Pregen;
+import dev.felle.optimizations.sim.ServerGovernor;
+import dev.felle.optimizations.sim.WorkerPriority;
 import dev.felle.optimizations.visibility.Visibility;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientChunkEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import org.slf4j.Logger;
@@ -41,6 +48,19 @@ public final class FellesOptimizationsClient implements ClientModInitializer {
             Visibility.onDisconnect();
         });
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, context) -> FellesOptCommand.register(dispatcher));
+        ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            ClientTicks.advance();
+            WorkerPriority.tick();
+        });
+        // Singleplayer only: the integrated server runs in this JVM.
+        ServerTickEvents.END_SERVER_TICK.register(server -> {
+            ServerGovernor.onServerTick(server);
+            Pregen.onServerTick(server);
+        });
+        ServerLifecycleEvents.SERVER_STOPPED.register(server -> {
+            ServerGovernor.onServerStopped();
+            Pregen.onServerStopped();
+        });
 
         ClientLifecycleEvents.CLIENT_STARTED.register(client -> {
             loadPendingTargets();

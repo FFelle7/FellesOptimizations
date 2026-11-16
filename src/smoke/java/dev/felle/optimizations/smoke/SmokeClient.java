@@ -2,8 +2,22 @@ package dev.felle.optimizations.smoke;
 
 import dev.felle.optimizations.core.Feature;
 import dev.felle.optimizations.core.Features;
+import dev.felle.optimizations.core.Setting;
+import dev.felle.optimizations.core.Tier;
+import dev.felle.optimizations.culling.EntityBudget;
 import dev.felle.optimizations.culling.EntityCulling;
 import dev.felle.optimizations.culling.BlockEntityCulling;
+import dev.felle.optimizations.culling.HologramFastPath;
+import dev.felle.optimizations.culling.ParticleCulling;
+import dev.felle.optimizations.culling.SignSides;
+import dev.felle.optimizations.culling.SignTextCulling;
+import dev.felle.optimizations.render.DroppedItemLod;
+import dev.felle.optimizations.render.ParticleLightCache;
+import dev.felle.optimizations.sim.ClientPushSkip;
+import dev.felle.optimizations.sim.HiddenEntityTicks;
+import dev.felle.optimizations.sim.Pregen;
+import dev.felle.optimizations.sim.ServerGovernor;
+import dev.felle.optimizations.sim.WorkerPriority;
 import dev.felle.optimizations.compat.FakeHaxCompat;
 import dev.felle.optimizations.diag.Bench;
 import dev.felle.optimizations.diag.GameplayRecorder;
@@ -49,7 +63,9 @@ public final class SmokeClient implements ClientModInitializer {
     private static final Logger LOG = LoggerFactory.getLogger("FellesOptimizationsSmoke");
     private static final int Y = 200;
 
-    private enum Stage { WAIT_TITLE, WAIT_WORLD, SETTLE, BUILD, WAIT_ENTITIES, SAMPLE_ON, SWITCH_OFF, SAMPLE_OFF, SWITCH_ON, SAMPLE_ON_AGAIN, BLOCK_ONLY, BREAKING, RESTORE_BREAKING, WALL_OPEN, WALL_RESTORE, XRAY_ON, XRAY_OFF, COMMANDS, BENCH, RECORD, RECORD_STOP, RECORD_STOP_RESULT, DONE }
+    private enum Stage { WAIT_TITLE, WAIT_WORLD, SETTLE, BUILD, WAIT_ENTITIES, SAMPLE_ON, SWITCH_OFF, SAMPLE_OFF, SWITCH_ON, SAMPLE_ON_AGAIN, BLOCK_ONLY, BREAKING, RESTORE_BREAKING, WALL_OPEN, WALL_RESTORE, XRAY_ON, XRAY_OFF,
+        EXTRA_BUILD, EXTRA_WAIT, EXTRA_SAFE, EXTRA_PUSH, EXTRA_PUSH_DONE, EXTRA_VISUAL, EXTRA_RESTORE, PREGEN,
+        COMMANDS, BENCH, RECORD, RECORD_STOP, RECORD_STOP_RESULT, PRESET, DONE }
 
     private Stage stage = Stage.WAIT_TITLE;
     private int ticks, wait, totalTicks;
@@ -65,6 +81,11 @@ public final class SmokeClient implements ClientModInitializer {
     private static final BlockPos BEACON = new BlockPos(14, Y, -8);
     private static final BlockPos NEAR_CHEST = new BlockPos(1, Y + 1, 1);
     private int hiddenChestCulled, hiddenSignCulled, visibleBlockCulled, beaconCulled, nearCulled, blockTested, beaconTested, visibleBlocksTested, nearTested;
+    private static final BlockPos SIDE_SIGN = new BlockPos(5, Y, 0);
+    private Entity hologram, droppedStack, pushPig;
+    private long pushSkippedBefore, pushKeptBefore, lightHitsBefore, sidesBefore;
+    private int particleCulledFrames, visibleParticleCulled, hiddenParticleCulled, signBackHidden, hologramFast;
+    private int budgetCulledVisible, budgetCulledGlowing, ticksSkippedHidden, ticksSkippedVisible;
     private Object xray;
     private boolean xrayOriginallyActive;
     private Recording recording;
@@ -86,7 +107,7 @@ public final class SmokeClient implements ClientModInitializer {
     }
 
     private void tick(Minecraft client) throws ReflectiveOperationException {
-        if (++totalTicks > 20 * 60 * 6) { fail(client, "timed out in stage " + stage); return; }
+        if (++totalTicks > 20 * 60 * 12) { fail(client, "timed out in stage " + stage); return; }
         if (wait > 0) { wait--; return; }
         if (client.player != null) holdStill(client);
         switch (stage) {
@@ -269,7 +290,7 @@ public final class SmokeClient implements ClientModInitializer {
                     resetSamples();
                     stage = Stage.XRAY_ON;
                     wait = 40;
-                } else stage = Stage.COMMANDS;
+                } else stage = Stage.EXTRA_BUILD;
             }
             case XRAY_ON -> {
                 sample();
@@ -290,6 +311,132 @@ public final class SmokeClient implements ClientModInitializer {
                 expect(!FakeHaxCompat.cullingInhibited(), "Xray inhibitor must clear after deactivation");
                 checkBlocks("after Xray", true);
                 expect(hiddenCulled >= samples * 0.8, "entity culling must recover after Xray");
+                stage = Stage.EXTRA_BUILD;
+            }
+            case EXTRA_BUILD -> {
+                // Sign facing west (towards the camera) with text on both sides, a hologram and a full stack in view.
+                command(client, "setblock 5 " + (Y - 1) + " 0 minecraft:stone");
+                command(client, "setblock 5 " + Y + " 0 minecraft:oak_sign[rotation=4]{front_text:{messages:[\"Front\",\"\",\"\",\"\"]},back_text:{messages:[\"Back\",\"\",\"\",\"\"]}}");
+                command(client, String.format(Locale.ROOT, "summon armor_stand 3.5 %d 3.5 {Invisible:1b,NoGravity:1b,Marker:1b,CustomName:\"Holo\",CustomNameVisible:1b}", Y));
+                command(client, String.format(Locale.ROOT, "summon item 3.5 %d 1.5 {Item:{id:\"minecraft:stone\",count:64},NoGravity:1b,PickupDelay:32767,Age:-32768}", Y));
+                stage = Stage.EXTRA_WAIT;
+                wait = 40;
+            }
+            case EXTRA_WAIT -> {
+                hologram = find(client, EntityTypes.ARMOR_STAND, 3.5, 3.5);
+                droppedStack = find(client, EntityTypes.ITEM, 3.5, 1.5);
+                if (hologram == null || droppedStack == null) return;
+                expect(client.level.getBlockEntity(SIDE_SIGN) != null, "missing two-sided sign");
+                ParticleCulling.trackCells = true;
+                SignTextCulling.track = true;
+                HologramFastPath.track = true;
+                HologramFastPath.clearTracking();
+                pushSkippedBefore = ClientPushSkip.SKIPPED.get();
+                lightHitsBefore = ParticleLightCache.hits;
+                sidesBefore = SignTextCulling.SIDES_SKIPPED.get();
+                resetSamples();
+                stage = Stage.EXTRA_SAFE;
+                wait = 10;
+            }
+            case EXTRA_SAFE -> {
+                spawnParticles(client);
+                sample();
+                sampleExtra(client);
+                if (samples < 80) return;
+                report.append(String.format(Locale.ROOT,
+                    "safe extras: %d samples, particle culled in %d, visible particle blocks culled %d, hidden particle blocks culled %d, sign back hidden %d, hologram fast %d%n",
+                    samples, particleCulledFrames, visibleParticleCulled, hiddenParticleCulled, signBackHidden, hologramFast));
+                report.append(String.format(Locale.ROOT, "  push scans skipped +%d, light lookups reused +%d, sign sides skipped +%d%n",
+                    ClientPushSkip.SKIPPED.get() - pushSkippedBefore, ParticleLightCache.hits - lightHitsBefore, SignTextCulling.SIDES_SKIPPED.get() - sidesBefore));
+                expect(hiddenCulled >= samples * 0.8 && visibleCulled == 0, "entity culling must keep working next to the new features");
+                expect(particleCulledFrames >= samples * 0.5, "particles behind the wall should be culled: " + particleCulledFrames + "/" + samples);
+                expect(hiddenParticleCulled >= samples * 0.5, "the hidden particle cluster should be culled: " + hiddenParticleCulled);
+                expect(visibleParticleCulled == 0, "particles in plain sight must never be culled: " + visibleParticleCulled);
+                expect(ClientPushSkip.SKIPPED.get() > pushSkippedBefore, "client push scans should be skipped for mobs away from the player");
+                expect(ParticleLightCache.hits > lightHitsBefore, "particle light lookups should be reused within a tick");
+                expect(signBackHidden >= samples * 0.8, "the back text of the sign facing the camera should be dropped: " + signBackHidden);
+                expect(SignTextCulling.SIDES_SKIPPED.get() > sidesBefore, "sign sides skipped counter");
+                expect(HologramFastPath.seen(hologram.getId()), "the invisible named armour stand should take the hologram fast path");
+                expect(!HologramFastPath.seen(named.getId()), "a visible armour stand must not take the hologram fast path");
+                expect(WorkerPriority.lastLoweredCount() > 0, "background workers should be lowered: " + WorkerPriority.lastLoweredCount());
+                screenshot(client, "fellesopt-smoke-" + runId + "-extras.png");
+                pushKeptBefore = ClientPushSkip.KEPT.get();
+                command(client, String.format(Locale.ROOT, "summon pig 0.5 %d 0.5 {NoAI:1b,NoGravity:1b,Silent:1b,Invulnerable:1b}", Y));
+                stage = Stage.EXTRA_PUSH;
+                wait = 30;
+            }
+            case EXTRA_PUSH -> {
+                pushPig = find(client, EntityTypes.PIG, 0.5, 0.5);
+                expect(pushPig != null, "pig on the player was not found");
+                expect(ClientPushSkip.KEPT.get() > pushKeptBefore, "a mob touching the player must keep vanilla's push scan");
+                command(client, String.format(Locale.ROOT, "kill @e[type=pig,x=0.5,y=%d,z=0.5,distance=..1]", Y));
+                command(client, "tp @p 0.5 " + Y + " 0.5 -90 0");
+                stage = Stage.EXTRA_PUSH_DONE;
+                wait = 30;
+            }
+            case EXTRA_PUSH_DONE -> {
+                if (Math.abs(client.player.getX() - 0.5) > 0.1 || Math.abs(client.player.getZ() - 0.5) > 0.1) {
+                    command(client, "tp @p 0.5 " + Y + " 0.5 -90 0");
+                    wait = 20;
+                    return;
+                }
+                // VISUAL and AGGRESSIVE features, switched on for this stage only with settings that trigger them here.
+                for (Feature f : List.of(Features.SIGN_TEXT_DISTANCE, Features.DROPPED_ITEM_LOD, Features.ENTITY_BUDGET,
+                    Features.HIDDEN_ENTITY_TICKS, Features.SERVER_GOVERNOR)) {
+                    expect(f.setRuntimeEnabled(true), f.id + " could not be switched on at runtime: " + f.status());
+                }
+                Setting.SIGN_TEXT_DISTANCE.set(4);
+                Setting.ITEM_LOD_DISTANCE.set(2);
+                Setting.ENTITY_BUDGET.set(2);
+                Setting.HIDDEN_TICK_DISTANCE.set(4);
+                HiddenEntityTicks.track = true;
+                HiddenEntityTicks.clearTracking();
+                pushSkippedBefore = SignTextCulling.DISTANT_SKIPPED.get();
+                pushKeptBefore = DroppedItemLod.REDUCED.get();
+                resetSamples();
+                stage = Stage.EXTRA_VISUAL;
+                wait = 20;
+            }
+            case EXTRA_VISUAL -> {
+                sample();
+                if (EntityBudget.wasCulledLastFrame(visible.getId())) budgetCulledVisible++;
+                if (EntityBudget.wasCulledLastFrame(glowing.getId()) || EntityBudget.wasCulledLastFrame(droppedStack.getId())) budgetCulledGlowing++;
+                if (samples < 60) return;
+                ticksSkippedHidden = HiddenEntityTicks.wasSkipped(hidden.getId()) ? 1 : 0;
+                ticksSkippedVisible = HiddenEntityTicks.wasSkipped(visible.getId()) ? 1 : 0;
+                report.append(String.format(Locale.ROOT,
+                    "visual extras: %d samples, budget hid visible pig %d, budget hid exempt/nearest %d, hidden pig tick skipped %d, visible pig tick skipped %d%n",
+                    samples, budgetCulledVisible, budgetCulledGlowing, ticksSkippedHidden, ticksSkippedVisible));
+                report.append(String.format(Locale.ROOT, "  distant signs +%d, item stacks reduced +%d (last count %d), governor distance %d, server simulation %d%n",
+                    SignTextCulling.DISTANT_SKIPPED.get() - pushSkippedBefore, DroppedItemLod.REDUCED.get() - pushKeptBefore, DroppedItemLod.lastReducedCount,
+                    ServerGovernor.currentDistance(), client.getSingleplayerServer().getPlayerList().getSimulationDistance()));
+                expect(SignTextCulling.DISTANT_SKIPPED.get() > pushSkippedBefore, "distant sign text should be dropped with a 4-block limit");
+                expect(DroppedItemLod.REDUCED.get() > pushKeptBefore && DroppedItemLod.lastReducedCount == 1, "the far stack should draw one model");
+                expect(budgetCulledVisible >= samples * 0.8, "the budget of 2 should hide the third-nearest entity: " + budgetCulledVisible);
+                expect(budgetCulledGlowing == 0, "the budget must keep glowing and the nearest entities");
+                expect(ticksSkippedHidden == 1, "the hidden pig's client tick should be throttled");
+                expect(ticksSkippedVisible == 0, "a visible mob's client tick must never be throttled");
+                expect(Math.abs(hidden.getX() - 14.5) < 0.01, "a throttled mob must keep its position");
+                int simulation = client.getSingleplayerServer().getPlayerList().getSimulationDistance();
+                expect(ServerGovernor.currentDistance() == simulation, "the governor should be steering without lowering a fast world");
+                expect(simulation == Math.max(2, client.options.simulationDistance().get()), "a fast world keeps the player's simulation distance");
+                screenshot(client, "fellesopt-smoke-" + runId + "-visual.png");
+                stage = Stage.EXTRA_RESTORE;
+            }
+            case EXTRA_RESTORE -> {
+                for (Feature f : List.of(Features.SIGN_TEXT_DISTANCE, Features.DROPPED_ITEM_LOD, Features.ENTITY_BUDGET,
+                    Features.HIDDEN_ENTITY_TICKS, Features.SERVER_GOVERNOR)) {
+                    expect(f.setRuntimeEnabled(false), f.id + " could not be switched off");
+                }
+                for (Setting s : Setting.ALL) s.set(s.defaultValue);
+                client.player.connection.sendCommand("fellesopt pregen 2");
+                expect(Pregen.running(), "pregen command did not start");
+                stage = Stage.PREGEN;
+            }
+            case PREGEN -> {
+                if (Pregen.running()) return;
+                report.append("pregen: ").append(Pregen.lastFinished).append(" chunks\n");
+                expect(Pregen.lastFinished == 25, "radius 2 pre-generation should finish 25 chunks: " + Pregen.lastFinished);
                 stage = Stage.COMMANDS;
             }
             case COMMANDS -> {
@@ -298,13 +445,18 @@ public final class SmokeClient implements ClientModInitializer {
                     "/fellesopt is not registered");
                 client.player.connection.sendCommand("fellesopt stats");
                 client.player.connection.sendCommand("fellesopt jvm");
-                expect(Bench.start(line -> report.append("bench: ").append(line).append('\n')), "benchmark did not start");
+                expect(Bench.start(line -> report.append("bench: ").append(line).append('\n'),
+                    List.of(Features.ENTITY_CULLING, Features.BLOCK_ENTITY_CULLING, Features.PARTICLE_CULLING, Features.PARTICLE_LIGHT_CACHE)),
+                    "benchmark did not start");
                 expect(!GameplayRecorder.start(5, line -> report.append("expected recording guard: ").append(line).append('\n')),
                     "gameplay capture must not overlap an automatic on/off benchmark");
                 stage = Stage.BENCH;
             }
             case BENCH -> {
-                if (Bench.running()) return;
+                if (Bench.running()) {
+                    spawnParticles(client);
+                    return;
+                }
                 expect(report.indexOf("bench: Report written to") >= 0, "benchmark did not write a report");
                 expect(Features.ENTITY_CULLING.runtimeEnabled(), "benchmark did not restore entity culling");
                 expect(Features.BLOCK_ENTITY_CULLING.runtimeEnabled(), "benchmark did not restore block entity culling");
@@ -363,6 +515,19 @@ public final class SmokeClient implements ClientModInitializer {
                     catch (Exception e) { throw new IllegalStateException("could not inspect partial report", e); }
                     report.append("record partial: ").append(saved.text()).append('\n');
                 }
+                stage = Stage.PRESET;
+            }
+            case PRESET -> {
+                boolean shadows = client.options.entityShadows().get();
+                int blend = client.options.biomeBlendRadius().get();
+                client.options.entityShadows().set(true);
+                client.player.connection.sendCommand("fellesopt preset");
+                client.player.connection.sendCommand("fellesopt preset apply");
+                expect(!client.options.entityShadows().get(), "preset apply should turn entity shadows off");
+                client.player.connection.sendCommand("fellesopt preset undo");
+                expect(client.options.entityShadows().get(), "preset undo should restore entity shadows");
+                client.options.entityShadows().set(shadows);
+                expect(client.options.biomeBlendRadius().get() == blend, "preset undo should restore biome blend");
                 finish(client);
             }
             case SWITCH_OFF -> {
@@ -403,8 +568,33 @@ public final class SmokeClient implements ClientModInitializer {
         }
     }
 
+    private void spawnParticles(Minecraft client) {
+        if (totalTicks % 10 != 0) return;
+        // A visible cluster in front of the wall and a hidden one behind it; smoke uses vanilla's base light lookup.
+        command(client, String.format(Locale.ROOT, "particle minecraft:end_rod 4.5 %.1f -1.5 0.3 0.3 0.3 0 40 force", Y + 1.5));
+        command(client, String.format(Locale.ROOT, "particle minecraft:end_rod 11.5 %.1f 8.5 0.3 0.3 0.3 0 40 force", Y + 1.5));
+        command(client, String.format(Locale.ROOT, "particle minecraft:smoke 4.5 %.1f -1.5 0.3 0.3 0.3 0 20 force", Y + 1.5));
+    }
+
+    private void sampleExtra(Minecraft client) {
+        if (ParticleCulling.lastFrameCulled() > 0) particleCulledFrames++;
+        boolean visibleCell = false, hiddenCell = false;
+        for (int x = 3; x <= 6; x++) for (int y = Y; y <= Y + 3; y++) for (int z = -3; z <= 0; z++) {
+            if (ParticleCulling.wasCellCulledLastFrame(x, y, z)) visibleCell = true;
+        }
+        for (int x = 10; x <= 13; x++) for (int y = Y; y <= Y + 3; y++) for (int z = 7; z <= 10; z++) {
+            if (ParticleCulling.wasCellCulledLastFrame(x, y, z)) hiddenCell = true;
+        }
+        if (visibleCell) visibleParticleCulled++;
+        if (hiddenCell) hiddenParticleCulled++;
+        if (SignTextCulling.lastDecision(SIDE_SIGN) == SignSides.BACK) signBackHidden++;
+        if (HologramFastPath.seen(hologram.getId())) hologramFast++;
+    }
+
     private void resetSamples() {
         samples = hiddenCulled = visibleCulled = namedTagOnly = namedCulled = glowCulled = frameCulledMax = visibleTested = 0;
+        particleCulledFrames = visibleParticleCulled = hiddenParticleCulled = signBackHidden = hologramFast = 0;
+        budgetCulledVisible = budgetCulledGlowing = 0;
         hiddenChestCulled = hiddenSignCulled = visibleBlockCulled = beaconCulled = nearCulled = blockTested = beaconTested = 0;
         visibleBlocksTested = nearTested = 0;
     }
@@ -502,7 +692,10 @@ public final class SmokeClient implements ClientModInitializer {
         saveProfile(client);
         restoreXray();
         checkMixins("at the end");
-        for (Feature f : Features.ALL) expect(f.active(), f.id + " is not active at the end: " + f.status());
+        for (Feature f : Features.ALL) {
+            if (f.tier == Tier.SAFE) expect(f.active(), f.id + " is not active at the end: " + f.status());
+            else expect(f.failure() == null && !f.runtimeEnabled(), f.id + " should be off again and unfailed at the end: " + f.status());
+        }
         report.append('\n');
         for (String line : StatsReport.lines()) report.append(line).append('\n');
         boolean pass = failures.isEmpty();
