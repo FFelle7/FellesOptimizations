@@ -59,6 +59,19 @@ loom {
             programArg '--width=1280'
             programArg '--height=720'
         }
+        // Development profiling scene: a 250-bot Carpet-F fight with the Lunar mod list (put the full-stack jars plus
+        // Carpet-F in run-players/mods), then ./gradlew runPlayersProfileClient. -Pbots=N changes the bot count.
+        playersProfileClient {
+            client()
+            source sourceSets.smoke
+            runDir 'run-players'
+            vmArg '-Dfellesoptimizations.profile.players=true'
+            if (providers.gradleProperty('bots').isPresent()) vmArg '-Dfellesoptimizations.profile.bots=' + providers.gradleProperty('bots').get()
+            vmArg '-Dfellesvisuals.afk.off=true'
+            vmArg '-Xmx4G'
+            programArg '--width=1280'
+            programArg '--height=720'
+        }
     }
 }
 

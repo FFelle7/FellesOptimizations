@@ -359,6 +359,43 @@ Items marked *(verify)* were not checked against the 26.3 sources.
 
 ---
 
+## 5c. Crowd profile: 250 Carpet-F bots (2026-11-17)
+
+Tooling: `./gradlew runPlayersProfileClient` (scene `src/smoke/.../PlayersProfile.java`, run dir `run-players/` with the
+full-stack jars plus `Carpet-F-1.0.0.jar` from `E:\Minecraft-Mods-Plugins\Carpet-F\build\libs`) starts
+`/botffa diamond t3 250 48 true`, watches from a fixed spectator camera 10 blocks above the surface, records 30 s with JFR
+and 20 s with `/tick freeze`. Analyse with `java tools/JfrTop.java <file.jfr> "Render thread"` (`-Dunder=<method>`,
+`-Dcallers=<m1,m2>`). The test-world preset's surface is y = 4; the scene reads it from the heightmap.
+
+Result in the dev client (~220 players in view, 1280x720): 59 FPS fighting, 66 FPS with the server frozen, so the client's
+own work is ~15 ms per frame and CPU-bound (render thread native/GPU wait samples ~4%). The user's Lunar recording
+(`record-20261117-134553-*`) shows the same 60-120 FPS band; its 1% low of 30 FPS is Lunar's unfocused-window cap, and
+its integrated server ran 80-90 ms ticks (singleplayer contention).
+
+Render-thread share of a 16.8 ms frame:
+| Area | Share |
+|---|---|
+| Model vertex building (`ModelFeatureRenderer`: player bodies, armour, glint passes) | 22.4% (`ModelPart.render` 16%, `setupAnim` ~3%) |
+| Held-item vertex building (`ItemFeatureRenderer`, generated item models with per-pixel edge quads) | 11.8% |
+| Vertex upload (`StagedVertexBuffer.upload`, scales with vertex count) | 8.8% |
+| Entity extraction (`AvatarRenderer.extractRenderState` 7%) | 10.4% |
+| Submit and layers (armour layer 3%) | 8.8% |
+| Name tags (text build 3.6% + submit 1.7%) | ~5% |
+| Client tick (remote players 2.8%, particles 1.3%, packets 2.8%) | 9.9% |
+| FellesVisuals (kill effects 2.7%, water/surface ticks 4%, cape lookups in `getSkin`) | 13.3% |
+| Locator bar (one icon per player; GUI overlap search is quadratic) | 2.8% (27% of a frame when nothing else is drawn) |
+
+Facts checked against 26.3 / Sodium 0.9.2 for the follow-up work:
+- Item pipelines (`ITEM_CUTOUT`, `ITEM_CUTOUT_GLINT`, `_SPECIAL`) keep the default `cull = true`; entity and armour pipelines
+  set `withCull(false)`. So back-facing item quads are discarded by the GPU anyway.
+- Sodium's `EntityRenderer.emitQuads` only checks a static per-cuboid face mask (`ModelCuboid.shouldDrawFace`), no
+  camera-dependent back-face test.
+- Locator dot and arrow sprites (`hud/locator_bar_dot/*`, `locator_bar_arrow_*`) have only alpha 0 or 255, so an icon is
+  pixel-exactly hidden by a later identical sprite at the same position. Neither FellesVisuals nor FakeHax touches `LocatorBar`.
+- `ClientWaypointManager.forEachWaypoint` re-sorts every waypoint each frame with a comparator that allocates `Vec3`s.
+
+---
+
 ## 6. Rough progress
 
 | Phase | Status | Share of total work (estimate) |

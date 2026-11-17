@@ -5,7 +5,7 @@
   "name": "FellesOptimizations development smoke test",
   "environment": "client",
   "entrypoints": {
-    "client": ["dev.felle.optimizations.smoke.SmokeClient"]
+    "client": ["dev.felle.optimizations.smoke.SmokeClient", "dev.felle.optimizations.smoke.PlayersProfile"]
   },
   "depends": {
     "fabricloader": ">=0.20.1",
