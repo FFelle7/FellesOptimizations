@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 338" width="1060" height="338">
+<rect width="1060" height="338" rx="14" fill="#101d2a"/>
+<g font-family="Segoe UI, sans-serif" fill="#f3f6fa">
+<text x="34" y="43" fill="#f3f6fa" font-size="24">500 bots   /   300 ticks per run</text>
+<text x="142" y="89" fill="#b0c5d9" font-size="18">Server thread allocation · GB</text>
+<text x="610" y="89" fill="#b0c5d9" font-size="18">95th percentile tick · ms</text>
+<text x="34" y="128" fill="#91a9c5" font-size="17">OFF A</text>
+<rect x="142" y="110" width="274.11" height="22" rx="3" fill="#91a9c5"/>
+<text x="467" y="128" fill="#f3f6fa" font-size="17">8.702</text>
+<rect x="610" y="110" width="237.27" height="22" rx="3" fill="#91a9c5"/>
+<text x="935" y="128" fill="#f3f6fa" font-size="17">75.325</text>
+<text x="34" y="176" fill="#57dcc3" font-size="17">ON A</text>
+<rect x="142" y="158" width="180.59" height="22" rx="3" fill="#57dcc3"/>
+<text x="467" y="176" fill="#f3f6fa" font-size="17">5.733</text>
+<rect x="610" y="158" width="258.31" height="22" rx="3" fill="#57dcc3"/>
+<text x="935" y="176" fill="#f3f6fa" font-size="17">82.004</text>
+<text x="34" y="224" fill="#57dcc3" font-size="17">ON B</text>
+<rect x="142" y="206" width="183.38" height="22" rx="3" fill="#57dcc3"/>
+<text x="467" y="224" fill="#f3f6fa" font-size="17">5.822</text>
+<rect x="610" y="206" width="235.26" height="22" rx="3" fill="#57dcc3"/>
+<text x="935" y="224" fill="#f3f6fa" font-size="17">74.687</text>
+<text x="34" y="272" fill="#91a9c5" font-size="17">OFF B</text>
+<rect x="142" y="254" width="244.54" height="22" rx="3" fill="#91a9c5"/>
+<text x="467" y="272" fill="#f3f6fa" font-size="17">7.763</text>
+<rect x="610" y="254" width="240.62" height="22" rx="3" fill="#91a9c5"/>
+<text x="935" y="272" fill="#f3f6fa" font-size="17">76.388</text>
+<text x="34" y="316" fill="#b0c5d9" font-size="16">Run order shown   /   Lower is better on both axes   /   Both scales start at zero</text>
+</g></svg>

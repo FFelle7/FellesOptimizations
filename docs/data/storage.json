@@ -1,0 +1,13 @@
+{
+  "game": "a362163eec5d1612d520772bc16e5b39c09e3b234fdc045f56bf544284ee8ae6",
+  "jdk": "f961fb8db73c7c546821bc6d30fdaa8ce2458da460a5e75e2c39189cd107e6ba",
+  "replay": [
+    "CORPUS 515 953267 1030 515",
+    "STRESS 13 7 42 4"
+  ],
+  "sources": {
+    "IoEvents.java": "98249c665cbdaec7437c186c3866368fb8d50362724ae0f6267ce87bf32a04f1",
+    "PlayerSaveBatch.java": "a727aa81557f27038ac85ce7dec54d6d4d9a4b339a539306026a332dd45e18d1",
+    "SaveReplay.java": "0d92d0abf45eefdc9419cc9856da40002ac64154f6c55a1e3e479502abeb64c0"
+  }
+}

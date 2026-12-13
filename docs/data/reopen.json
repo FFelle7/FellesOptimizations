@@ -1,0 +1,37 @@
+{
+  "game": "a362163eec5d1612d520772bc16e5b39c09e3b234fdc045f56bf544284ee8ae6",
+  "java": "f961fb8db73c7c546821bc6d30fdaa8ce2458da460a5e75e2c39189cd107e6ba",
+  "fixture": "f91ada61c9f43e773b63194133003821ab02ce53bb829d71113442861697b9f9",
+  "source": "6bd57273ed7c610803ba14a8e94f1e91eff2f2d61816c996adfb317d3cc040af",
+  "writer": "a727aa81557f27038ac85ce7dec54d6d4d9a4b339a539306026a332dd45e18d1",
+  "exits": [
+    71,
+    72,
+    73,
+    74,
+    75,
+    0
+  ],
+  "loaded": [
+    [
+      1,
+      2
+    ],
+    [
+      2,
+      2
+    ],
+    [
+      3,
+      2
+    ],
+    [
+      4,
+      2
+    ],
+    [
+      5,
+      3
+    ]
+  ]
+}

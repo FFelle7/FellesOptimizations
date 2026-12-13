@@ -1,0 +1,178 @@
+{
+  "off-a": {
+    "equipment": "control",
+    "equipment_stats": {
+      "visits": 149686,
+      "matches": 2862344,
+      "contexts": 2862344,
+      "skipped": 0,
+      "wrappers": 0,
+      "bytes": 8702055664
+    },
+    "fo_sha": "b4515b7912b49e72a3d4dd1ae1a85cc5b84fb40265e96bd03935ba0638fef2a8",
+    "probe_sha": "ee20e57eb2183bdce347924e92b0695a6151ebd1fafa540b0ba29f84a4c60ee7",
+    "count": 500,
+    "radius": 48,
+    "samples": 300,
+    "warmup": 100,
+    "workload": {
+      "samples": 300,
+      "live": {
+        "min": 496,
+        "mean": 498.917,
+        "max": 500
+      },
+      "targeted": {
+        "min": 496,
+        "mean": 498.893,
+        "max": 500
+      },
+      "hits": 2885,
+      "damage_by_50": [
+        495,
+        461,
+        446,
+        481,
+        494,
+        508
+      ],
+      "hits_per_100_bot_ticks": 1.92333,
+      "mean_ms": 62.458622,
+      "p95_ms": 75.3252,
+      "p99_ms": 84.4487,
+      "over_50ms": 286
+    }
+  },
+  "on-a": {
+    "equipment": "legacy",
+    "equipment_stats": {
+      "visits": 149805,
+      "matches": 2856768,
+      "contexts": 0,
+      "skipped": 0,
+      "wrappers": 0,
+      "bytes": 5733010048
+    },
+    "fo_sha": "b4515b7912b49e72a3d4dd1ae1a85cc5b84fb40265e96bd03935ba0638fef2a8",
+    "probe_sha": "ee20e57eb2183bdce347924e92b0695a6151ebd1fafa540b0ba29f84a4c60ee7",
+    "count": 500,
+    "radius": 48,
+    "samples": 300,
+    "warmup": 100,
+    "workload": {
+      "samples": 300,
+      "live": {
+        "min": 497,
+        "mean": 499.333,
+        "max": 500
+      },
+      "targeted": {
+        "min": 497,
+        "mean": 499.317,
+        "max": 500
+      },
+      "hits": 2796,
+      "damage_by_50": [
+        477,
+        459,
+        470,
+        464,
+        467,
+        459
+      ],
+      "hits_per_100_bot_ticks": 1.864,
+      "mean_ms": 59.603579,
+      "p95_ms": 82.0041,
+      "p99_ms": 100.7163,
+      "over_50ms": 252
+    }
+  },
+  "on-b": {
+    "equipment": "legacy",
+    "equipment_stats": {
+      "visits": 149516,
+      "matches": 2854594,
+      "contexts": 0,
+      "skipped": 0,
+      "wrappers": 0,
+      "bytes": 5821729000
+    },
+    "fo_sha": "b4515b7912b49e72a3d4dd1ae1a85cc5b84fb40265e96bd03935ba0638fef2a8",
+    "probe_sha": "ee20e57eb2183bdce347924e92b0695a6151ebd1fafa540b0ba29f84a4c60ee7",
+    "count": 500,
+    "radius": 48,
+    "samples": 300,
+    "warmup": 100,
+    "workload": {
+      "samples": 300,
+      "live": {
+        "min": 497,
+        "mean": 498.337,
+        "max": 500
+      },
+      "targeted": {
+        "min": 497,
+        "mean": 498.3,
+        "max": 500
+      },
+      "hits": 2777,
+      "damage_by_50": [
+        482,
+        450,
+        430,
+        465,
+        446,
+        504
+      ],
+      "hits_per_100_bot_ticks": 1.85133,
+      "mean_ms": 59.545798,
+      "p95_ms": 74.687,
+      "p99_ms": 85.5407,
+      "over_50ms": 263
+    }
+  },
+  "off-b": {
+    "equipment": "control",
+    "equipment_stats": {
+      "visits": 149585,
+      "matches": 2862734,
+      "contexts": 2862734,
+      "skipped": 0,
+      "wrappers": 0,
+      "bytes": 7763125304
+    },
+    "fo_sha": "b4515b7912b49e72a3d4dd1ae1a85cc5b84fb40265e96bd03935ba0638fef2a8",
+    "probe_sha": "ee20e57eb2183bdce347924e92b0695a6151ebd1fafa540b0ba29f84a4c60ee7",
+    "count": 500,
+    "radius": 48,
+    "samples": 300,
+    "warmup": 100,
+    "workload": {
+      "samples": 300,
+      "live": {
+        "min": 495,
+        "mean": 498.577,
+        "max": 500
+      },
+      "targeted": {
+        "min": 495,
+        "mean": 498.543,
+        "max": 500
+      },
+      "hits": 2765,
+      "damage_by_50": [
+        485,
+        469,
+        430,
+        470,
+        484,
+        427
+      ],
+      "hits_per_100_bot_ticks": 1.84333,
+      "mean_ms": 61.789722,
+      "p95_ms": 76.388,
+      "p99_ms": 83.483,
+      "over_50ms": 286
+    }
+  }
+}
