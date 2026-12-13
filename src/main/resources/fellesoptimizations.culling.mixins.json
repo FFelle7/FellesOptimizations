@@ -1,0 +1,22 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "dev.felle.optimizations.mixin.culling",
+  "plugin": "dev.felle.optimizations.core.MixinGate",
+  "compatibilityLevel": "JAVA_25",
+  "client": [
+    "visibility.ClientLevelBlockMixin",
+    "entity.LevelExtractorEntityMixin",
+    "entity.EntityRenderDispatcherMixin",
+    "entity.EntityRenderStateMixin",
+    "entity.EntityRendererInvoker",
+    "blockentity.LevelExtractorBlockEntityMixin",
+    "blockentity.BlockEntityRenderDispatcherMixin",
+    "particle.ParticleEngineFrameMixin",
+    "particle.QuadParticleGroupMixin",
+    "signtext.SignTextSideMixin",
+    "signdistance.SignTextDistanceMixin",
+    "budget.LevelExtractorBudgetMixin"
+  ],
+  "injectors": { "defaultRequire": 1 }
+}

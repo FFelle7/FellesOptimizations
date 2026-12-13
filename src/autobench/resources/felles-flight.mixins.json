@@ -1,0 +1,8 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.felle.flight.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": ["FlightFrameMixin"],
+  "injectors": { "defaultRequire": 1 }
+}

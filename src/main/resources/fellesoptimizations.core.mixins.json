@@ -1,0 +1,9 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "dev.felle.optimizations.mixin.core",
+  "plugin": "dev.felle.optimizations.core.MixinGate",
+  "compatibilityLevel": "JAVA_25",
+  "client": ["diag.MinecraftFrameMixin", "chunktrace.ClientChunkTraceMixin", "chunktrace.ChunkSectionReadTraceMixin"],
+  "injectors": { "defaultRequire": 1 }
+}

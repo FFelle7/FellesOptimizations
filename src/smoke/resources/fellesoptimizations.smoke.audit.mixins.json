@@ -1,0 +1,21 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.felle.optimizations.smoke.audit.mixin",
+  "plugin": "dev.felle.optimizations.smoke.audit.AuditGate",
+  "compatibilityLevel": "JAVA_25",
+  "client": [
+    "ModelAuditMixin",
+    "PartAuditMixin",
+    "ItemAuditMixin",
+    "LayerSetupAuditMixin",
+    "PreparationAuditMixin",
+    "ScreenPassAuditMixin",
+    "StagedDrawAuditMixin",
+    "StagedUploadAuditMixin",
+    "WorldPassAuditMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

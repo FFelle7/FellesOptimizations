@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "fellesoptimizations_neutral",
+  "version": "1.0.0",
+  "name": "FellesOptimizations neutral crowd benchmark",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["dev.felle.neutral.NeutralCrowd"]
+  },
+  "mixins": ["fellesoptimizations.neutral.mixins.json"],
+  "depends": {
+    "minecraft": "26.3",
+    "fabricloader": ">=0.20.1",
+    "fabric-api": "*"
+  }
+}

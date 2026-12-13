@@ -1,0 +1,24 @@
+{
+  "description": {"text": "Tick glow (server test)"},
+  "supported_items": "#minecraft:enchantable/head_armor",
+  "weight": 1,
+  "max_level": 1,
+  "min_cost": {"base": 1, "per_level_above_first": 0},
+  "max_cost": {"base": 1, "per_level_above_first": 0},
+  "anvil_cost": 1,
+  "slots": ["head"],
+  "effects": {
+    "minecraft:tick": [
+      {
+        "effect": {
+          "type": "minecraft:apply_mob_effect",
+          "to_apply": "minecraft:glowing",
+          "min_duration": 5,
+          "max_duration": 5,
+          "min_amplifier": 0,
+          "max_amplifier": 0
+        }
+      }
+    ]
+  }
+}

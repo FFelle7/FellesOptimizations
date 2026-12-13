@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "fellesoptimizations_autobench",
+  "version": "0.1.0",
+  "name": "FellesOptimizations local benchmark driver",
+  "environment": "client",
+  "mixins": ["felles-flight.mixins.json"],
+  "entrypoints": { "client": ["dev.felle.optimizations.diag.AutoBenchClient"] },
+  "depends": { "fellesoptimizations": "0.1.0", "minecraft": "26.3", "fabric-api": "*" }
+}

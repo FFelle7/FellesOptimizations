@@ -1,0 +1,15 @@
+.gradle/
+build/
+run/
+run-smoke/
+run-players/
+out/
+.idea/
+*.iml
+.vscode/
+logs/
+
+/libs/
+__pycache__/
+*.jfr
+*.log

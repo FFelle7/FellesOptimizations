@@ -1,0 +1,8 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.felle.optimizations.servertest.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "mixins": ["SectionReplayMixin", "DensityProgramMixin", "DensityStageMixin", "LightEngineAudit", "LevelLightAudit", "EntityWindowMixin"],
+  "injectors": {"defaultRequire": 1}
+}

@@ -1,0 +1,9 @@
+{
+  "required": true,
+  "package": "dev.felle.neutral.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "plugin": "dev.felle.neutral.TerrainGate",
+  "client": ["FrameMixin", "BackgroundWindowMixin", "SectionStampMixin", "SectionCompileMixin",
+             "SectionMeshMixin", "SectionCallbackMixin", "TerrainBatchMixin"],
+  "injectors": { "defaultRequire": 1 }
+}

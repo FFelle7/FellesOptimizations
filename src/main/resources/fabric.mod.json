@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "id": "fellesoptimizations",
+  "version": "${version}",
+  "name": "FellesOptimizations",
+  "description": "Minecraft 26.3 client and server optimizations in one Fabric mod.",
+  "authors": [
+    "Felle"
+  ],
+  "license": "LGPL-3.0-only",
+  "icon": "assets/fellesoptimizations/icon.png",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "dev.felle.optimizations.FellesOptimizations"
+    ],
+    "client": [
+      "dev.felle.optimizations.FellesOptimizationsClient"
+    ],
+    "sodium:config_api_user": [
+      "dev.felle.optimizations.compat.SodiumOptionsPage"
+    ]
+  },
+  "mixins": [
+    {
+      "config": "fellesoptimizations.core.mixins.json",
+      "environment": "client"
+    },
+    {
+      "config": "fellesoptimizations.culling.mixins.json",
+      "environment": "client"
+    },
+    {
+      "config": "fellesoptimizations.render.mixins.json",
+      "environment": "client"
+    },
+    {
+      "config": "fellesoptimizations.sim.mixins.json",
+      "environment": "client"
+    },
+    {
+      "config": "fellesoptimizations.hud.mixins.json",
+      "environment": "client"
+    },
+    "fellesoptimizations.server.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "~26.3",
+    "java": ">=25",
+    "fabric-api": "*"
+  },
+  "suggests": {
+    "sodium": "*"
+  }
+}
