@@ -420,3 +420,25 @@ Overall ≈ 18% done (estimate by effort, not measured).
 - The user tests in Lunar and sends screenshots of `/fellesopt stats` and `/fellesopt bench`; bench reports are in
   `C:\Users\felix\AppData\Roaming\.minecraft\fellesoptimizations\`.
 - Benchmarks are only meaningful in busy scenes (villages, server spawns, farms); run them 2–3 times.
+
+## 8. Extra settings and Optimize (2026-11-17)
+
+The user requested Sodium Extra-style particle controls and an Optimize button. Implemented under Sodium's
+FellesOptimizations pages: Performance (Optimize/Undo), Particles (master, block debris, pickup animation and all
+registered types), Features, and Tuning (all existing numeric settings). The particle controls preserve vanilla
+defaults and hook the private provider lookup, direct add, and tracking emitters, leaving FellesVisuals' createParticle
+hook unchanged. All code is original. Config adds `effects` and `disabled_particles` alongside existing fields.
+
+`PerformancePreset` now covers vanilla, Sodium and this mod's performance settings. `OptimizationPolicy` chooses a
+CPU/RAM/heap/GPU heuristic; this is not a benchmark-proven optimum. Optimize saves an atomic undo snapshot first,
+retains the first snapshot across repeated clicks, respects conflict/failure/safe-mode gates, and refreshes Sodium's
+bindings. `/fellesopt optimize` applies it; existing `preset`, `preset apply` and `preset undo` remain available.
+See `docs/settings-and-optimize.md` for exact scope, policy and implementation.
+
+Validation: offline build and **78 checks pass**; focused Sodium-only and full-stack settings smoke passes, including
+main-menu use, particle re-enabling, pending UI edits, repeated Optimize and complete Undo. Run focused checks with
+`-PsettingsSmoke` on either smoke task. Screenshots were inspected. Full broader smoke runs also exercised the new
+checks successfully but failed the separate model/item face-skipping pixel comparison (153 pixels with Sodium,
+1,400 with the full stack); the pre-existing uncommitted renderer implementations were left unchanged. Preserve that
+limitation when reporting verification. No jar was copied into Lunar. The pre-existing unrelated working-tree changes
+remain present.

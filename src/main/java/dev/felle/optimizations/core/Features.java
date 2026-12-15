@@ -63,6 +63,13 @@ public final class Features {
         .runtimeSwitchable()
         .build();
 
+    /** Hooks for user-selected effects; with default settings every particle passes through. */
+    public static final Feature PARTICLE_SETTINGS = Feature.builder("particle_settings", Tier.SAFE)
+        .description("User controls for particle types, block debris and pickup effects.")
+        .mixins("render.particlesettings")
+        .internal()
+        .build();
+
     /** Sign text on the side of the board that faces away from the camera is not built. */
     public static final Feature SIGN_TEXT_CULLING = Feature.builder("sign_text_culling", Tier.SAFE)
         .description("Skips sign text on the side of the board facing away from you; the board hides it anyway.")
@@ -99,15 +106,17 @@ public final class Features {
         .build();
 
     public static final Feature HIDDEN_ENTITY_TICKS = Feature.builder("hidden_entity_ticks", Tier.VISUAL)
-        .description("Mobs hidden behind walls and far away run their client tick less often; positions keep updating every tick.")
+        .description("Mobs and players you cannot see (behind walls or outside the view) and far away run their client tick less often; positions keep updating every tick.")
         .mixins("sim.hiddenticks")
         .requires(ENTITY_CULLING)
         .runtimeSwitchable()
         .build();
 
-    /** Particles reuse their light value within one client tick. */
+    /** Particles reuse compatible base light values within one extraction. */
     public static final Feature PARTICLE_LIGHT_CACHE = Feature.builder("particle_light_cache", Tier.SAFE)
-        .description("Particles look up their light once per tick instead of every frame.")
+        .description("Shares base light lookups at the same block within a particle extraction.")
+        // The cache already rejects these lighting owners. Avoid installing unreachable hot-loop wrappers.
+        .conflicts("fellesvisuals", "lambdynlights")
         .mixins("render.particlelight")
         .runtimeSwitchable()
         .build();
@@ -129,9 +138,92 @@ public final class Features {
         .runtimeSwitchable()
         .build();
 
+    /** Remembers which model submission (render type, tint) is being turned into vertices; used by the cube features. */
+    public static final Feature MODEL_CONTEXT = Feature.builder("model_context", Tier.SAFE)
+        .description("Tracks the model being built so the cube features know its texture and tint.")
+        .mixins("render.modelcontext")
+        .internal()
+        .build();
+
+    /** Cube faces that face away from the camera, on cubes whose texture is fully opaque, are not built (Sodium). VISUAL: see the pixel test. */
+    public static final Feature MODEL_BACKFACE_CULLING = Feature.builder("model_backface_culling", Tier.VISUAL)
+        .description("Skips the far faces of fully opaque model cubes (player bodies, opaque armour). Measured: may change single pixels along model edges, where vanilla's far faces win depth ties.")
+        .mixins("render.cubeface")
+        .requires(MODEL_CONTEXT)
+        .runtimeSwitchable()
+        .build();
+
+    /** Cubes whose texture is fully transparent (empty skin overlays) are not built at all. */
+    public static final Feature EMPTY_CUBE_SKIP = Feature.builder("empty_cube_skip", Tier.SAFE)
+        .description("Skips model cubes whose texture is completely transparent, such as empty hat, jacket and sleeve layers.")
+        .mixins("render.emptycube")
+        .requires(MODEL_CONTEXT)
+        .runtimeSwitchable()
+        .build();
+
+    /** Item quads facing away from the camera are not built; the item pipelines cull them on the GPU anyway. */
+    public static final Feature ITEM_BACKFACE_CULLING = Feature.builder("item_backface_culling", Tier.SAFE)
+        .description("Skips the sides of held and dropped items that face away from you; the graphics card discards them anyway.")
+        .mixins("render.itemface")
+        .runtimeSwitchable()
+        .build();
+
+    /** Shared hook into the locator bar for the two features below. */
+    public static final Feature LOCATOR_BAR = Feature.builder("locator_bar", Tier.SAFE)
+        .description("Hook into the locator bar used by locator_bar_merge and locator_bar_limit.")
+        .mixins("hud.locator")
+        .internal()
+        .build();
+
+    public static final Feature LOCATOR_BAR_MERGE = Feature.builder("locator_bar_merge", Tier.SAFE)
+        .description("Locator bar looks exactly like vanilla, but icons hidden under an identical icon are skipped and players are sorted without waste.")
+        .requires(LOCATOR_BAR)
+        .runtimeSwitchable()
+        .build();
+
+    public static final Feature LOCATOR_BAR_LIMIT = Feature.builder("locator_bar_limit", Tier.VISUAL)
+        .description("Locator bar shows only the nearest locator_bar_max_icons players (default 32).")
+        .requires(LOCATOR_BAR)
+        .runtimeSwitchable()
+        .build();
+
+    public static final Feature DISTANT_ITEM_DETAIL = Feature.builder("distant_item_detail", Tier.VISUAL)
+        .description("Flat items (swords, totems) further than distant_detail_distance blocks draw only their front and back, without the thin edges.")
+        .mixins("render.faritem")
+        .runtimeSwitchable()
+        .build();
+
+    public static final Feature DISTANT_ANIMATION = Feature.builder("distant_animation_half_rate", Tier.VISUAL)
+        .description("Players and mobs further than distant_detail_distance blocks update their animation every other frame; their position stays smooth.")
+        .mixins("render.faranim")
+        .runtimeSwitchable()
+        .build();
+
+    public static final Feature NAME_TAG_DISTANCE = Feature.builder("name_tag_distance", Tier.VISUAL)
+        .description("Hides name tags further away than name_tag_max_distance blocks (default 32; vanilla shows them to 64).")
+        .mixins("render.nametag")
+        .runtimeSwitchable()
+        .build();
+
+    public static final Feature MAP_COLOR_UPDATES = Feature.builder("map_color_updates", Tier.SAFE)
+        .description("Experimental: skip unchanged map color conversions and uploads.")
+        .conflicts(IMMEDIATELY_FAST)
+        .mixins("render.maptexture")
+        .runtimeSwitchable()
+        .build();
+
+    public static final Feature IDLE_FURNACE = Feature.builder("idle_furnace", Tier.SAFE)
+        .description("Experimental: skips provably idle ordinary furnace ticks on the server.")
+        .conflicts(LITHIUM, "servercore")
+        .mixins("server.furnace")
+        .runtimeSwitchable()
+        .build();
+
     public static final List<Feature> ALL = List.of(DIAGNOSTICS, VISIBILITY, ENTITY_CULLING, BLOCK_ENTITY_CULLING, PARTICLE_CULLING,
         SIGN_TEXT_CULLING, SIGN_TEXT_DISTANCE, HOLOGRAM_FAST_PATH, ENTITY_BUDGET, CLIENT_PUSH_SKIP, HIDDEN_ENTITY_TICKS,
-        PARTICLE_LIGHT_CACHE, DROPPED_ITEM_LOD, WORKER_PRIORITY, SERVER_GOVERNOR);
+        PARTICLE_LIGHT_CACHE, DROPPED_ITEM_LOD, WORKER_PRIORITY, SERVER_GOVERNOR, MODEL_CONTEXT, MODEL_BACKFACE_CULLING,
+        EMPTY_CUBE_SKIP, ITEM_BACKFACE_CULLING, LOCATOR_BAR, LOCATOR_BAR_MERGE, LOCATOR_BAR_LIMIT, DISTANT_ITEM_DETAIL,
+        DISTANT_ANIMATION, NAME_TAG_DISTANCE, PARTICLE_SETTINGS, MAP_COLOR_UPDATES, IDLE_FURNACE);
 
     public static Feature byId(String id) {
         for (Feature f : ALL) if (f.id.equals(id)) return f;

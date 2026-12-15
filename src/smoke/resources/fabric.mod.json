@@ -5,11 +5,20 @@
   "name": "FellesOptimizations development smoke test",
   "environment": "client",
   "entrypoints": {
-    "client": ["dev.felle.optimizations.smoke.SmokeClient", "dev.felle.optimizations.smoke.PlayersProfile"]
+    "client": [
+      "dev.felle.optimizations.smoke.SmokeClient",
+      "dev.felle.optimizations.smoke.PlayersProfile",
+      "dev.felle.optimizations.smoke.gpu.Xg2OwnedDrawFixture",
+      "dev.felle.optimizations.smoke.gpu.Xg4HeldItemParityFixture",
+      "dev.felle.optimizations.smoke.gpu.P2ParticleBenchFixture"
+    ]
   },
   "depends": {
     "fabricloader": ">=0.20.1",
     "fellesoptimizations": "*",
     "fabric-api": "*"
-  }
+  },
+  "mixins": [
+    "fellesoptimizations.smoke.audit.mixins.json"
+  ]
 }

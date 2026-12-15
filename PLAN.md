@@ -1,5 +1,7 @@
 # FellesOptimizations: one optimization mod for Minecraft 26.3 (Fabric, Lunar Client)
 
+For the current build, measured bottlenecks and next implementation milestones, see the [17 November optimization roadmap](docs/optimization-roadmap-26.3.md).
+
 ## Context
 
 The goal is to run exactly five mods in Lunar Client on 26.3: Sodium, Sodium Extra, FakeHax, FellesVisuals, and this one. FellesOptimizations has to replace every other optimization mod, built in `E:\FellesOptimizations` (empty today).

@@ -1,0 +1,12 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "dev.felle.optimizations.mixin.hud",
+  "plugin": "dev.felle.optimizations.core.MixinGate",
+  "compatibilityLevel": "JAVA_25",
+  "client": [
+    "locator.ClientWaypointManagerAccessor",
+    "locator.LocatorBarMixin"
+  ],
+  "injectors": { "defaultRequire": 1 }
+}

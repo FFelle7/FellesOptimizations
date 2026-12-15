@@ -4,6 +4,16 @@ import dev.felle.optimizations.core.Feature;
 import dev.felle.optimizations.core.Features;
 import dev.felle.optimizations.core.Setting;
 import dev.felle.optimizations.core.Tier;
+import dev.felle.optimizations.core.Boot;
+import dev.felle.optimizations.core.EffectSetting;
+import dev.felle.optimizations.diag.PerformancePreset;
+import dev.felle.optimizations.compat.SodiumOptionsPage;
+import net.caffeinemc.mods.sodium.client.config.ConfigManager;
+import net.caffeinemc.mods.sodium.client.config.structure.OptionPage;
+import net.caffeinemc.mods.sodium.client.gui.VideoSettingsScreen;
+import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.resources.Identifier;
+import java.util.Map;
 import dev.felle.optimizations.culling.EntityBudget;
 import dev.felle.optimizations.culling.EntityCulling;
 import dev.felle.optimizations.culling.BlockEntityCulling;
@@ -11,7 +21,9 @@ import dev.felle.optimizations.culling.HologramFastPath;
 import dev.felle.optimizations.culling.ParticleCulling;
 import dev.felle.optimizations.culling.SignSides;
 import dev.felle.optimizations.culling.SignTextCulling;
+import dev.felle.optimizations.render.CubeCulling;
 import dev.felle.optimizations.render.DroppedItemLod;
+import dev.felle.optimizations.render.ItemFaces;
 import dev.felle.optimizations.render.ParticleLightCache;
 import dev.felle.optimizations.sim.ClientPushSkip;
 import dev.felle.optimizations.sim.HiddenEntityTicks;
@@ -37,6 +49,9 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.particle.Particle;
+import net.minecraft.client.particle.ParticleRenderType;
 import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.Difficulty;
@@ -64,8 +79,12 @@ public final class SmokeClient implements ClientModInitializer {
     private static final int Y = 200;
 
     private enum Stage { WAIT_TITLE, WAIT_WORLD, SETTLE, BUILD, WAIT_ENTITIES, SAMPLE_ON, SWITCH_OFF, SAMPLE_OFF, SWITCH_ON, SAMPLE_ON_AGAIN, BLOCK_ONLY, BREAKING, RESTORE_BREAKING, WALL_OPEN, WALL_RESTORE, XRAY_ON, XRAY_OFF,
+        PIXEL_BUILD, PIXEL_SETTLE, PIXEL_CAPTURE_OFF, PIXEL_WAIT_OFF, PIXEL_CAPTURE_CONTROL, PIXEL_WAIT_CONTROL, PIXEL_FEATURE_ON, PIXEL_FEATURE_CAPTURE, PIXEL_FEATURE_WAIT, PIXEL_CAPTURE_ON, PIXEL_WAIT_ON, PIXEL_DISTANT,
         EXTRA_BUILD, EXTRA_WAIT, EXTRA_SAFE, EXTRA_PUSH, EXTRA_PUSH_DONE, EXTRA_VISUAL, EXTRA_RESTORE, PREGEN,
-        COMMANDS, BENCH, RECORD, RECORD_STOP, RECORD_STOP_RESULT, PRESET, DONE }
+        COMMANDS, BENCH, RECORD, RECORD_STOP, RECORD_STOP_RESULT, PRESET, SETTINGS_UI, OPTIMIZED_UI, PARTICLES_UI,
+        SETTINGS_DONE, OPACITY_RELOAD, OPACITY_RELOADED, DONE }
+
+    private java.util.concurrent.CompletableFuture<Void> opacityReload;
 
     private Stage stage = Stage.WAIT_TITLE;
     private int ticks, wait, totalTicks;
@@ -73,6 +92,12 @@ public final class SmokeClient implements ClientModInitializer {
     private final StringBuilder report = new StringBuilder();
     private final List<String> failures = new ArrayList<>();
     private Entity hidden, visible, named, glowing;
+    /**
+     * What a server draws instead of a chest: a display entity whose model sits 9 blocks in front of the wall while the
+     * entity itself is behind it, and a marker armor stand wearing one.
+     */
+    private Entity displayChest, markerChest;
+    private int displayCulled, markerCulled, displayTested, markerTested;
     private int samples, hiddenCulled, visibleCulled, namedTagOnly, namedCulled, glowCulled, frameCulledMax, visibleTested;
     private static final BlockPos HIDDEN_CHEST = new BlockPos(14, Y, 6);
     private static final BlockPos HIDDEN_SIGN = new BlockPos(14, Y, -6);
@@ -88,13 +113,24 @@ public final class SmokeClient implements ClientModInitializer {
     private int budgetCulledVisible, budgetCulledGlowing, ticksSkippedHidden, ticksSkippedVisible;
     private Object xray;
     private boolean xrayOriginallyActive;
+    private int savedDetailDistance;
+    private boolean savedDistantItems;
+    private long simplifiedBefore;
     private Recording recording;
     private List<Boolean> recordFeatureStates;
     private Path movingReport;
+    private Map<String, String> optimizationBefore;
+    private net.minecraft.client.gui.screens.Screen settingsScreen;
+
+    private static final Identifier OPACITY_FIXTURE = Identifier.withDefaultNamespace("textures/item/diamond.png");
 
     @Override
     public void onInitializeClient() {
         if (!Boolean.getBoolean("fellesoptimizations.smoke")) return;
+        if (dev.felle.optimizations.diag.ServerChunkTrace.available()) {
+            net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STARTED.register(
+                dev.felle.optimizations.diag.ServerChunkTrace::start);
+        }
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             if (stage == Stage.DONE) return;
             try {
@@ -118,6 +154,33 @@ public final class SmokeClient implements ClientModInitializer {
                 if (!title || client.gui.overlay() != null) return;
                 checkMixins("at the title screen");
                 report.append(StatsReport.summaryLine()).append('\n');
+                if (Boolean.getBoolean("fellesoptimizations.smoke.settingsOnly")) {
+                    var before = PerformancePreset.currentSettings();
+                    PerformancePreset.apply(PerformancePreset.Profile.EMERGENCY);
+                    expect(!EffectSetting.PARTICLES.get(), "Optimize also works at the main menu");
+                    PerformancePreset.undo();
+                    expect(before.equals(PerformancePreset.currentSettings()), "main-menu optimization is fully reversible");
+                    report.append("main-menu Optimize and Undo: checked\n");
+                    for (var tier : dev.felle.optimizations.core.GraphicsTier.values()) {
+                        var original = PerformancePreset.currentSettings();
+                        PerformancePreset.applyTier(tier);
+                        var applied = PerformancePreset.currentSettings();
+                        expect(applied.get("renderDistance").equals(tier.settings().get("renderDistance")),
+                            tier + " sets the view distance (" + applied.get("renderDistance") + ")");
+                        expect(applied.get("particles").equals(tier.settings().get("particles")), tier + " sets the particles");
+                        expect(applied.get("cloudStatus").equals(tier.settings().get("cloudStatus")), tier + " sets the clouds");
+                        PerformancePreset.undo();
+                        expect(original.equals(PerformancePreset.currentSettings()), tier + " is fully reversible");
+                        report.append("graphics tier " + tier + ": applied and undone\n");
+                    }
+                }
+                if (!Boolean.getBoolean("fellesoptimizations.smoke.settingsOnly")) {
+                    for (Feature feature : Features.ALL) {
+                        if (feature.tier.defaultOn && feature.runtimeSwitchable && feature.gateOpen()) {
+                            feature.setRuntimeEnabled(true);
+                        }
+                    }
+                }
                 client.options.pauseOnLostFocus = false;
                 client.options.renderDistance().set(6);
                 // A 120 fps/VSync cap masks extraction savings on this hardware.
@@ -133,12 +196,18 @@ public final class SmokeClient implements ClientModInitializer {
                 var settings = new LevelSettings("FellesOptimizations Smoke " + runId, GameType.CREATIVE,
                     new LevelSettings.DifficultySettings(Difficulty.PEACEFUL, false, false), true, WorldDataConfiguration.DEFAULT);
                 LOG.info("Creating smoke world FellesOptimizations-Smoke-{}", runId);
+                dev.felle.optimizations.diag.ClientChunkTrace.start();
                 client.createWorldOpenFlows().createFreshLevel("FellesOptimizations-Smoke-" + runId, settings,
                     new WorldOptions(20261115L, false, false), WorldPresets::createNormalWorldDimensions, client.gui.screen());
                 stage = Stage.WAIT_WORLD;
             }
             case WAIT_WORLD -> {
                 if (client.level == null || client.player == null || client.getSingleplayerServer() == null || client.gui.screen() != null) return;
+                if (Boolean.getBoolean("fellesoptimizations.smoke.settingsOnly")) {
+                    stage = Stage.PRESET;
+                    wait = 20;
+                    return;
+                }
                 if (FabricLoader.getInstance().isModLoaded("fakehax")) {
                     Class<?> modulesClass = Class.forName("fakehax.systems.modules.Modules");
                     Object modules = modulesClass.getMethod("get").invoke(null);
@@ -178,6 +247,9 @@ public final class SmokeClient implements ClientModInitializer {
                 command(client, String.format(Locale.ROOT, "summon pig 4.5 %d 2.5 {%s}", Y, still));
                 command(client, String.format(Locale.ROOT, "summon pig 14.5 %d 3.5 {%s,Glowing:1b}", Y, still));
                 command(client, String.format(Locale.ROOT, "summon armor_stand 14.5 %d -2.5 {NoGravity:1b,CustomName:\"Hidden name\",CustomNameVisible:1b}", Y));
+                command(client, String.format(Locale.ROOT, "summon block_display 14.5 %d 9.5 {block_state:{Name:\"minecraft:chest\",Properties:{facing:\"south\"}},"
+                    + "transformation:{left_rotation:[0f,0f,0f,1f],right_rotation:[0f,0f,0f,1f],scale:[1f,1f,1f],translation:[-9f,0f,0f]}}", Y));
+                command(client, String.format(Locale.ROOT, "summon armor_stand 14.5 %d -4.5 {NoGravity:1b,Marker:1b,Invisible:1b,equipment:{head:{id:'minecraft:chest'}}}", Y));
                 stage = Stage.WAIT_ENTITIES;
                 wait = 80;
             }
@@ -186,7 +258,9 @@ public final class SmokeClient implements ClientModInitializer {
                 visible = find(client, EntityTypes.PIG, 4.5, 2.5);
                 glowing = find(client, EntityTypes.PIG, 14.5, 3.5);
                 named = find(client, EntityTypes.ARMOR_STAND, 14.5, -2.5);
-                if (hidden == null || visible == null || glowing == null || named == null) {
+                displayChest = find(client, EntityTypes.BLOCK_DISPLAY, 14.5, 9.5);
+                markerChest = find(client, EntityTypes.ARMOR_STAND, 14.5, -4.5);
+                if (hidden == null || visible == null || glowing == null || named == null || displayChest == null || markerChest == null) {
                     if (totalTicks % 40 == 0) LOG.info("Waiting for smoke entities: hidden={} visible={} glowing={} named={}", hidden, visible, glowing, named);
                     return;
                 }
@@ -224,6 +298,10 @@ public final class SmokeClient implements ClientModInitializer {
                 expect(glowCulled == 0, label + ": the glowing pig must never be culled (" + glowCulled + ")");
                 expect(visibleTested >= samples * 0.8, label + ": the pig in plain sight should reach the test and render (" + visibleTested + "/" + samples + ")");
                 expect(namedCulled == 0, label + ": the named armor stand must keep its name tag (" + namedCulled + " culled)");
+                expect(displayCulled == 0, label + ": a display entity draws its model far from its position (a server's custom chest) and must never be culled (" + displayCulled + ")");
+                expect(markerCulled == 0, label + ": a marker armor stand wearing a chest has no box and must never be culled (" + markerCulled + ")");
+                expect(displayTested >= samples * 0.8 && markerTested >= samples * 0.8, label + ": the display chest and the marker stand should reach the test ("
+                    + displayTested + ", " + markerTested + " of " + samples + ")");
                 expect(namedTagOnly >= samples * 0.8, label + ": the named armor stand should be name-tag-only (" + namedTagOnly + "/" + samples + ")");
                 checkBlocks(label, true);
                 if (stage == Stage.SAMPLE_ON) {
@@ -290,7 +368,7 @@ public final class SmokeClient implements ClientModInitializer {
                     resetSamples();
                     stage = Stage.XRAY_ON;
                     wait = 40;
-                } else stage = Stage.EXTRA_BUILD;
+                } else stage = Stage.PIXEL_BUILD;
             }
             case XRAY_ON -> {
                 sample();
@@ -311,7 +389,120 @@ public final class SmokeClient implements ClientModInitializer {
                 expect(!FakeHaxCompat.cullingInhibited(), "Xray inhibitor must clear after deactivation");
                 checkBlocks("after Xray", true);
                 expect(hiddenCulled >= samples * 0.8, "entity culling must recover after Xray");
+                stage = Stage.PIXEL_BUILD;
+            }
+            case PIXEL_BUILD -> {
+                // Armoured mannequins (vanilla's player-model entity) facing the camera, in front of the wall.
+                String armour = "head:{id:\"minecraft:diamond_helmet\"},chest:{id:\"minecraft:diamond_chestplate\"},legs:{id:\"minecraft:diamond_leggings\"},feet:{id:\"minecraft:diamond_boots\"},";
+                // No enchantment glint: it animates on the real clock, so two frames would never match.
+                String hands = "mainhand:{id:\"minecraft:diamond_sword\"},offhand:{id:\"minecraft:totem_of_undying\"}";
+                command(client, String.format(Locale.ROOT, "summon minecraft:mannequin 5.5 %d 1.0 {Rotation:[90f,0f],immovable:1b,hide_description:1b,equipment:{%s%s}}", Y, armour, hands));
+                command(client, String.format(Locale.ROOT, "summon minecraft:mannequin 6.5 %d 3.0 {Rotation:[110f,0f],immovable:1b,hide_description:1b,equipment:{%s}}", Y, hands));
+                command(client, String.format(Locale.ROOT, "summon minecraft:mannequin 5.0 %d 4.5 {Rotation:[60f,0f],immovable:1b,hide_description:1b,equipment:{%s%s}}", Y, armour, hands));
+                stage = Stage.PIXEL_SETTLE;
+                wait = 60;
+            }
+            case PIXEL_SETTLE -> {
+                long mannequins = client.level.getEntities((Entity) null, new AABB(3, Y - 1, -1, 8, Y + 3, 6),
+                    e -> e.getType() == EntityTypes.MANNEQUIN).size();
+                expect(mannequins == 3, "three mannequins should be in front of the camera: " + mannequins);
+                command(client, "tick freeze");
+                setPixelFeatures(false);
+                stage = Stage.PIXEL_CAPTURE_OFF;
+                wait = 20;
+            }
+            case PIXEL_CAPTURE_OFF -> {
+                capture(client);
+                stage = Stage.PIXEL_WAIT_OFF;
+            }
+            case PIXEL_WAIT_OFF -> {
+                if (captured == null) return;
+                pixelsOff = captured;
+                screenshot(client, "fellesopt-smoke-" + runId + "-pixel-off.png");
+                stage = Stage.PIXEL_CAPTURE_CONTROL;
+                wait = 20;
+            }
+            case PIXEL_CAPTURE_CONTROL -> {
+                capture(client);
+                stage = Stage.PIXEL_WAIT_CONTROL;
+            }
+            case PIXEL_WAIT_CONTROL -> {
+                if (captured == null) return;
+                // Same settings twice: anything that differs here is animation, and the test below would mean nothing.
+                int control = compareCentre(pixelsOff, captured, capturedW, capturedH);
+                report.append(String.format(Locale.ROOT, "pixel control (features off twice): %d differing pixels%n", control));
+                expect(control == 0, "the pixel test scene is not static (" + control + " pixels changed with nothing switched)");
+                pixelIndex = 0;
+                stage = Stage.PIXEL_FEATURE_ON;
+            }
+            case PIXEL_FEATURE_ON -> {
+                // One feature at a time, so a difference can be pinned to the feature that caused it.
+                for (int i = 0; i < PIXEL_FEATURES.size(); i++) {
+                    Feature f = PIXEL_FEATURES.get(i);
+                    if (!f.setRuntimeEnabled(i == pixelIndex)) throw new IllegalStateException(f.id + " could not be switched: " + f.status());
+                }
+                stage = Stage.PIXEL_FEATURE_CAPTURE;
+                wait = 20;
+            }
+            case PIXEL_FEATURE_CAPTURE -> {
+                capture(client);
+                stage = Stage.PIXEL_FEATURE_WAIT;
+            }
+            case PIXEL_FEATURE_WAIT -> {
+                if (captured == null) return;
+                Feature f = PIXEL_FEATURES.get(pixelIndex);
+                int diff = compareCentre(pixelsOff, captured, capturedW, capturedH);
+                report.append(String.format(Locale.ROOT, "pixel identity, %s alone: %d differing pixels%n", f.id, diff));
+                if (diff != 0) screenshot(client, "fellesopt-smoke-" + runId + "-pixel-" + f.id + ".png");
+                if (f.tier == Tier.SAFE) expect(diff == 0, f.id + " is SAFE and must not change a single pixel: " + diff + " differ");
+                if (++pixelIndex < PIXEL_FEATURES.size()) {
+                    stage = Stage.PIXEL_FEATURE_ON;
+                    return;
+                }
+                culledBefore = CubeCulling.cubesCulled;
+                quadsBefore = ItemFaces.quadsCulled;
+                skippedBefore = CubeCulling.cubesSkipped;
+                setPixelFeatures(true);
+                stage = Stage.PIXEL_CAPTURE_ON;
+                wait = 20;
+            }
+            case PIXEL_CAPTURE_ON -> {
+                capture(client);
+                stage = Stage.PIXEL_WAIT_ON;
+            }
+            case PIXEL_WAIT_ON -> {
+                if (captured == null) return;
+                screenshot(client, "fellesopt-smoke-" + runId + "-pixel-on.png");
+                int diff = compareCentre(pixelsOff, captured, capturedW, capturedH);
+                long culled = CubeCulling.cubesCulled - culledBefore, quads = ItemFaces.quadsCulled - quadsBefore, skipped = CubeCulling.cubesSkipped - skippedBefore;
+                report.append(String.format(Locale.ROOT, "pixel identity, all three on: %d differing pixels; while on: %d cubes culled, %d item quads culled, %d empty cubes skipped%n",
+                    diff, culled, quads, skipped));
+                boolean allSafe = PIXEL_FEATURES.stream().allMatch(f -> f.tier == Tier.SAFE);
+                if (allSafe) expect(diff == 0, "the SAFE model and item face skipping must not change a single pixel: " + diff + " differ");
+                expect(culled > 0, "model back-face culling should have culled cubes on the mannequins");
+                expect(quads > 0, "item back-face culling should have culled sword and totem quads");
+                // Back to the tier defaults: VISUAL features (model back faces) must end the run switched off.
+                for (Feature f : PIXEL_FEATURES) {
+                    if (!f.setRuntimeEnabled(f.tier.defaultOn)) failures.add(f.id + " could not be restored to its default: " + f.status());
+                }
+                savedDetailDistance = Setting.DISTANT_DETAIL_DISTANCE.get();
+                savedDistantItems = Features.DISTANT_ITEM_DETAIL.runtimeEnabled();
+                Setting.DISTANT_DETAIL_DISTANCE.set(4);
+                expect(Features.DISTANT_ITEM_DETAIL.setRuntimeEnabled(true), "could not enable distant flat items");
+                simplifiedBefore = ItemFaces.quadsSimplified;
+                stage = Stage.PIXEL_DISTANT;
+                wait = 20;
+            }
+            case PIXEL_DISTANT -> {
+                long simplified = ItemFaces.quadsSimplified - simplifiedBefore;
+                report.append("Distant held-item edges omitted in the mannequin scene: ").append(simplified).append('\n');
+                expect(simplified > 0, "distant item detail should simplify the equipped sword or totem");
+                Features.DISTANT_ITEM_DETAIL.setRuntimeEnabled(savedDistantItems);
+                Setting.DISTANT_DETAIL_DISTANCE.set(savedDetailDistance);
+                command(client, "tick unfreeze");
+                command(client, "kill @e[type=minecraft:mannequin]");
                 stage = Stage.EXTRA_BUILD;
+                wait = 20;
             }
             case EXTRA_BUILD -> {
                 // Sign facing west (towards the camera) with text on both sides, a hologram and a full stack in view.
@@ -403,9 +594,10 @@ public final class SmokeClient implements ClientModInitializer {
                 if (EntityBudget.wasCulledLastFrame(glowing.getId()) || EntityBudget.wasCulledLastFrame(droppedStack.getId())) budgetCulledGlowing++;
                 if (samples < 60) return;
                 ticksSkippedHidden = HiddenEntityTicks.wasSkipped(hidden.getId()) ? 1 : 0;
-                ticksSkippedVisible = HiddenEntityTicks.wasSkipped(visible.getId()) ? 1 : 0;
+                // The hologram stand is a drawn living entity in this stage (the budget of 2 keeps it), 4.5 blocks away.
+                ticksSkippedVisible = HiddenEntityTicks.wasSkipped(hologram.getId()) ? 1 : 0;
                 report.append(String.format(Locale.ROOT,
-                    "visual extras: %d samples, budget hid visible pig %d, budget hid exempt/nearest %d, hidden pig tick skipped %d, visible pig tick skipped %d%n",
+                    "visual extras: %d samples, budget hid visible pig %d, budget hid exempt/nearest %d, hidden pig tick skipped %d, drawn hologram tick skipped %d%n",
                     samples, budgetCulledVisible, budgetCulledGlowing, ticksSkippedHidden, ticksSkippedVisible));
                 report.append(String.format(Locale.ROOT, "  distant signs +%d, item stacks reduced +%d (last count %d), governor distance %d, server simulation %d%n",
                     SignTextCulling.DISTANT_SKIPPED.get() - pushSkippedBefore, DroppedItemLod.REDUCED.get() - pushKeptBefore, DroppedItemLod.lastReducedCount,
@@ -415,7 +607,7 @@ public final class SmokeClient implements ClientModInitializer {
                 expect(budgetCulledVisible >= samples * 0.8, "the budget of 2 should hide the third-nearest entity: " + budgetCulledVisible);
                 expect(budgetCulledGlowing == 0, "the budget must keep glowing and the nearest entities");
                 expect(ticksSkippedHidden == 1, "the hidden pig's client tick should be throttled");
-                expect(ticksSkippedVisible == 0, "a visible mob's client tick must never be throttled");
+                expect(ticksSkippedVisible == 0, "a drawn mob's client tick must never be throttled");
                 expect(Math.abs(hidden.getX() - 14.5) < 0.01, "a throttled mob must keep its position");
                 int simulation = client.getSingleplayerServer().getPlayerList().getSimulationDistance();
                 expect(ServerGovernor.currentDistance() == simulation, "the governor should be steering without lowering a fast world");
@@ -429,12 +621,13 @@ public final class SmokeClient implements ClientModInitializer {
                     expect(f.setRuntimeEnabled(false), f.id + " could not be switched off");
                 }
                 for (Setting s : Setting.ALL) s.set(s.defaultValue);
+                Pregen.lastFinished = -1;
                 client.player.connection.sendCommand("fellesopt pregen 2");
-                expect(Pregen.running(), "pregen command did not start");
+                // Already-loaded chunks can finish on the server thread before this line runs.
                 stage = Stage.PREGEN;
             }
             case PREGEN -> {
-                if (Pregen.running()) return;
+                if (Pregen.running(client.getSingleplayerServer()) || Pregen.lastFinished < 0) return;
                 report.append("pregen: ").append(Pregen.lastFinished).append(" chunks\n");
                 expect(Pregen.lastFinished == 25, "radius 2 pre-generation should finish 25 chunks: " + Pregen.lastFinished);
                 stage = Stage.COMMANDS;
@@ -522,12 +715,103 @@ public final class SmokeClient implements ClientModInitializer {
                 int blend = client.options.biomeBlendRadius().get();
                 client.options.entityShadows().set(true);
                 client.player.connection.sendCommand("fellesopt preset");
-                client.player.connection.sendCommand("fellesopt preset apply");
+                client.player.connection.sendCommand("fellesopt preset apply emergency");
                 expect(!client.options.entityShadows().get(), "preset apply should turn entity shadows off");
                 client.player.connection.sendCommand("fellesopt preset undo");
                 expect(client.options.entityShadows().get(), "preset undo should restore entity shadows");
                 client.options.entityShadows().set(shadows);
                 expect(client.options.biomeBlendRadius().get() == blend, "preset undo should restore biome blend");
+                checkParticleSettings(client);
+                checkParticleLightScopes(client);
+                checkMapUpdates(client);
+                beginOpacityFixture(client);
+                dev.felle.optimizations.diag.ClientChunkTrace.stop();
+                var chunkTrace = dev.felle.optimizations.diag.ClientChunkTrace.report();
+                expect(!chunkTrace.getFirst().contains("stopped. 0 installed,"), "chunk trace observed real packet installs");
+                report.append(chunkTrace.getFirst()).append('\n');
+                String sections = chunkTrace.stream().filter(line -> line.startsWith("p95 section reads")).findFirst().orElse("");
+                expect(!sections.isEmpty() && !sections.contains("unavailable"), "client chunk trace observed section reads");
+                report.append(sections).append('\n');
+                if (dev.felle.optimizations.diag.ServerChunkTrace.available()) {
+                    var server = client.getSingleplayerServer();
+                    server.execute(() -> {
+                        dev.felle.optimizations.diag.ServerChunkTrace.stop(server);
+                        String summary = dev.felle.optimizations.diag.ServerChunkTrace.report(server);
+                        client.execute(() -> {
+                            expect(summary.contains("Packet construction p95") && !summary.contains("construction p95 unavailable"),
+                                "server trace sampled real packet construction");
+                            report.append(summary).append('\n');
+                        });
+                    });
+                }
+                optimizationBefore = PerformancePreset.currentSettings();
+                var page = settingsPage("Performance");
+                settingsScreen = VideoSettingsScreen.createScreen(null, page);
+                client.gui.setScreen(settingsScreen);
+                stage = Stage.SETTINGS_UI;
+                wait = 20;
+            }
+            case SETTINGS_UI -> {
+                expect(dev.felle.optimizations.render.TextureOpacity.mapFor(OPACITY_FIXTURE)
+                    != dev.felle.optimizations.render.TextureOpacity.UNKNOWN, "static opacity metadata prepared in the background");
+                screenshot(client, "fellesopt-smoke-" + runId + "-settings.png");
+                // Pending UI edits must be applied before the undo snapshot is captured.
+                var pending = (net.caffeinemc.mods.sodium.client.config.structure.StatefulOption<Integer>) ConfigManager.CONFIG.getOption(
+                    Identifier.fromNamespaceAndPath("fellesoptimizations", "tuning/sign_text_distance"));
+                pending.modifyValue(48);
+                var expected = new java.util.LinkedHashMap<>(optimizationBefore);
+                expected.put("setting.sign_text_distance", "48");
+                optimizationBefore = Map.copyOf(expected);
+                boolean shadowsBefore = client.options.entityShadows().get();
+                SodiumOptionsPage.runPreset(settingsScreen, false);
+                expect(EffectSetting.PARTICLES.get(), "Lossless preserves particle eligibility");
+                expect(client.options.entityShadows().get() == shadowsBefore, "Lossless preserves the shadow setting");
+                expect(!ConfigManager.CONFIG.anyOptionChanged(), "UI bindings refreshed after Optimize");
+                // A repeated click must retain the original undo snapshot.
+                PerformancePreset.apply(PerformancePreset.Profile.EMERGENCY);
+                report.append("optimization: ").append(PerformancePreset.profileDescription()).append('\n');
+                stage = Stage.OPTIMIZED_UI;
+                wait = 20;
+            }
+            case OPTIMIZED_UI -> {
+                screenshot(client, "fellesopt-smoke-" + runId + "-optimized.png");
+                SodiumOptionsPage.runPreset(settingsScreen, true);
+                expect(PerformancePreset.currentSettings().equals(optimizationBefore), "Optimize/Undo restores every covered setting, even after repeated clicks");
+                expect(!PerformancePreset.canUndo(), "successful undo consumes snapshot");
+                client.gui.setScreen(VideoSettingsScreen.createScreen(null, settingsPage("Particles")));
+                stage = Stage.PARTICLES_UI;
+                wait = 20;
+            }
+            case PARTICLES_UI -> {
+                screenshot(client, "fellesopt-smoke-" + runId + "-particle-settings.png");
+                stage = Stage.SETTINGS_DONE;
+                wait = 20;
+            }
+            case SETTINGS_DONE -> {
+                client.gui.setScreen(null);
+                if (!Boolean.getBoolean("fellesopt.smoke.opacityReload")) {
+                    finish(client);
+                    return;
+                }
+                var previous = dev.felle.optimizations.render.TextureOpacity.mapFor(OPACITY_FIXTURE);
+                if (previous == dev.felle.optimizations.render.TextureOpacity.UNKNOWN) return;
+                opacityReload = client.reloadResourcePacks();
+                expect(dev.felle.optimizations.render.TextureOpacity.mapFor(OPACITY_FIXTURE)
+                    == dev.felle.optimizations.render.TextureOpacity.UNKNOWN, "reload start withdraws already published opacity");
+                stage = Stage.OPACITY_RELOAD;
+            }
+            case OPACITY_RELOAD -> {
+                if (!opacityReload.isDone() || client.gui.overlay() != null) return;
+                opacityReload.join();
+                expect(dev.felle.optimizations.render.TextureOpacity.mapFor(OPACITY_FIXTURE)
+                    == dev.felle.optimizations.render.TextureOpacity.UNKNOWN, "reload does not reuse the previous opacity map");
+                stage = Stage.OPACITY_RELOADED;
+                wait = 20;
+            }
+            case OPACITY_RELOADED -> {
+                expect(dev.felle.optimizations.render.TextureOpacity.mapFor(OPACITY_FIXTURE)
+                    != dev.felle.optimizations.render.TextureOpacity.UNKNOWN, "successful reload repopulates opacity metadata");
+                report.append("opacity metadata withdraws and repopulates on resource reload\n");
                 finish(client);
             }
             case SWITCH_OFF -> {
@@ -558,6 +842,122 @@ public final class SmokeClient implements ClientModInitializer {
         }
     }
 
+    private OptionPage settingsPage(String name) {
+        return ConfigManager.CONFIG.getModOptions().stream().filter(mod -> mod.configId().equals("fellesoptimizations"))
+            .flatMap(mod -> mod.pages().stream()).filter(page -> page instanceof OptionPage && page.name().getString().equals(name))
+            .map(page -> (OptionPage) page).findFirst().orElseThrow();
+    }
+
+    private void beginOpacityFixture(Minecraft client) {
+        var texture = dev.felle.optimizations.render.TextureOpacity.UNKNOWN;
+        client.getTextureManager().getTexture(OPACITY_FIXTURE); // Set up the already-registered vanilla texture precondition.
+        dev.felle.optimizations.render.TextureOpacity.clear();
+        expect(dev.felle.optimizations.render.TextureOpacity.mapFor(OPACITY_FIXTURE) == texture, "first metadata lookup defers");
+        dev.felle.optimizations.render.TextureOpacity.clear();
+        expect(dev.felle.optimizations.render.TextureOpacity.mapFor(OPACITY_FIXTURE) == texture, "clear invalidates pending publication");
+    }
+
+    private void checkParticleLightScopes(Minecraft client) {
+        Feature feature = Features.PARTICLE_LIGHT_CACHE;
+        boolean initial = feature.runtimeEnabled();
+        boolean dynamic = FabricLoader.getInstance().isModLoaded("fellesvisuals")
+            || FabricLoader.getInstance().isModLoaded("lambdynlights");
+        BlockPos at = client.player.blockPosition();
+        var near = new LightProbeParticle(client.level, at);
+        var unloaded = new LightProbeParticle(client.level, at.offset(30_000_000, 0, 0));
+        int baseLight = near.light();
+        int unloadedLight = unloaded.light();
+        try {
+            feature.setRuntimeEnabled(true);
+            boolean entered = ParticleLightCache.begin(client.level);
+            expect(entered != dynamic, "particle light scope obeys known dynamic-light ownership");
+            if (!entered) {
+                expect(near.light() == baseLight, "dynamic-light owner leaves the original lookup in use");
+                report.append("particle light: dynamic-light owner fallback checked\n");
+                return;
+            }
+            long hits = ParticleLightCache.hits;
+            long misses = ParticleLightCache.misses;
+            try {
+                expect(near.light() == baseLight && near.light() == baseLight, "the base particle hook preserves light");
+                expect(ParticleLightCache.hits == hits + 1 && ParticleLightCache.misses == misses + 1,
+                    "same extraction reuses the loaded particle's lookup");
+                // ClientLevel.hasChunk always returns true in 26.3, even outside the loaded chunks.
+                expect(unloaded.light() == unloadedLight, "the far probe keeps vanilla light outside the loaded area");
+            } finally {
+                ParticleLightCache.end();
+            }
+            long firstScopeMisses = ParticleLightCache.misses;
+            if (ParticleLightCache.begin(client.level)) {
+                try {
+                    expect(near.light() == baseLight && ParticleLightCache.misses == firstScopeMisses + 1,
+                        "second extraction in the same tick discards previous base light");
+                } finally {
+                    ParticleLightCache.end();
+                }
+            } else {
+                expect(false, "second particle light scope began");
+            }
+        } finally {
+            feature.setRuntimeEnabled(initial);
+        }
+        report.append("particle light: independent scopes checked in the same tick\n");
+    }
+
+    private static final class LightProbeParticle extends Particle {
+        LightProbeParticle(ClientLevel level, BlockPos pos) {
+            super(level, pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
+        }
+
+        int light() { return getLightCoords(0.0F); }
+
+        @Override public ParticleRenderType getGroup() { return ParticleRenderType.NO_RENDER; }
+    }
+
+    private void checkParticleSettings(Minecraft client) {
+        boolean master = EffectSetting.PARTICLES.get();
+        boolean debris = EffectSetting.BLOCK_PARTICLES.get();
+        boolean pickup = EffectSetting.ITEM_PICKUP.get();
+        boolean flame = Boot.particleEnabled("minecraft:flame");
+        try {
+            Boot.persistEffect(EffectSetting.PARTICLES, true);
+            Boot.persistParticle("minecraft:flame", false);
+            var p = client.player.position();
+            expect(client.particleEngine.createParticle(ParticleTypes.FLAME, p.x, p.y + 1, p.z, 0, 0, 0) == null,
+                "disabled flame must not be allocated");
+            expect(client.particleEngine.createParticle(ParticleTypes.SMOKE, p.x, p.y + 1, p.z, 0, 0, 0) != null,
+                "unrelated smoke must still spawn");
+            Boot.persistEffect(EffectSetting.PARTICLES, false);
+            expect(client.particleEngine.createParticle(ParticleTypes.SMOKE, p.x, p.y + 1, p.z, 0, 0, 0) == null,
+                "master off stops all registered particles");
+            var direct = new net.minecraft.client.particle.ItemPickupParticle(client.level,
+                new net.minecraft.client.renderer.entity.state.EntityRenderState(), client.player, p);
+            expect(dev.felle.optimizations.render.ParticleSettings.blockDirect(direct), "master off also stops direct pickup particles");
+            Boot.persistEffect(EffectSetting.PARTICLES, true);
+            Boot.persistEffect(EffectSetting.ITEM_PICKUP, false);
+            expect(dev.felle.optimizations.render.ParticleSettings.blockDirect(direct), "pickup switch blocks direct pickups independently");
+            Boot.persistEffect(EffectSetting.ITEM_PICKUP, true);
+            expect(!dev.felle.optimizations.render.ParticleSettings.blockDirect(direct), "pickup switch can re-enable direct pickups");
+            Boot.persistEffect(EffectSetting.BLOCK_PARTICLES, false);
+            var block = new net.minecraft.client.particle.TerrainParticle(client.level, p.x, p.y, p.z, 0, 0, 0,
+                net.minecraft.world.level.block.Blocks.STONE.defaultBlockState());
+            expect(dev.felle.optimizations.render.ParticleSettings.blockDirect(block), "block debris switch blocks direct terrain particles");
+            Boot.persistEffect(EffectSetting.BLOCK_PARTICLES, true);
+            expect(!dev.felle.optimizations.render.ParticleSettings.blockDirect(block), "block debris can be re-enabled independently");
+            expect(!Boot.particleEnabled("minecraft:flame"), "master toggle retains individual selections");
+            Boot.persistParticle("minecraft:flame", true);
+            expect(client.particleEngine.createParticle(ParticleTypes.FLAME, p.x, p.y + 1, p.z, 0, 0, 0) != null,
+                "re-enabling particle type restores spawning");
+            report.append("particle controls: selective blocking, master off, direct particles and re-enable checked\n");
+        } finally {
+            Boot.persistEffect(EffectSetting.PARTICLES, master);
+            Boot.persistEffect(EffectSetting.BLOCK_PARTICLES, debris);
+            Boot.persistEffect(EffectSetting.ITEM_PICKUP, pickup);
+            Boot.persistParticle("minecraft:flame", flame);
+            client.particleEngine.clearParticles();
+        }
+    }
+
     private void holdStill(Minecraft client) {
         client.getFramerateLimitTracker().onInputReceived();
         client.player.getAbilities().flying = true;
@@ -566,6 +966,49 @@ public final class SmokeClient implements ClientModInitializer {
             client.player.setYRot(-90f);
             client.player.setXRot(0f);
         }
+    }
+
+    private volatile int[] captured;
+    private volatile int capturedW, capturedH;
+    private int[] pixelsOff;
+    private long culledBefore, quadsBefore, skippedBefore;
+
+    private static final List<Feature> PIXEL_FEATURES = List.of(Features.ITEM_BACKFACE_CULLING, Features.EMPTY_CUBE_SKIP, Features.MODEL_BACKFACE_CULLING);
+    private int pixelIndex;
+
+    private static void setPixelFeatures(boolean on) {
+        for (Feature f : PIXEL_FEATURES) {
+            if (!f.setRuntimeEnabled(on)) throw new IllegalStateException(f.id + " could not be switched " + (on ? "on" : "off") + ": " + f.status());
+        }
+    }
+
+    /** Reads the main render target back into an int array (async; {@link #captured} is set when done). */
+    private void capture(Minecraft client) {
+        captured = null;
+        Screenshot.takeScreenshot(client.gameRenderer.mainRenderTarget(), image -> {
+            try {
+                int w = image.getWidth(), h = image.getHeight();
+                int[] pixels = new int[w * h];
+                for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) pixels[y * w + x] = image.getPixel(x, y);
+                capturedW = w;
+                capturedH = h;
+                captured = pixels;
+            } finally {
+                image.close();
+            }
+        });
+    }
+
+    /** Differing pixels in the world area right of centre (away from chat, toasts, hotbar and FakeHax's text). */
+    private static int compareCentre(int[] a, int[] b, int w, int h) {
+        if (a.length != b.length) return Integer.MAX_VALUE;
+        int diff = 0;
+        for (int y = (int) (h * 0.2); y < (int) (h * 0.78); y++) {
+            for (int x = (int) (w * 0.45); x < (int) (w * 0.92); x++) {
+                if (a[y * w + x] != b[y * w + x]) diff++;
+            }
+        }
+        return diff;
     }
 
     private void spawnParticles(Minecraft client) {
@@ -593,6 +1036,7 @@ public final class SmokeClient implements ClientModInitializer {
 
     private void resetSamples() {
         samples = hiddenCulled = visibleCulled = namedTagOnly = namedCulled = glowCulled = frameCulledMax = visibleTested = 0;
+        displayCulled = markerCulled = displayTested = markerTested = 0;
         particleCulledFrames = visibleParticleCulled = hiddenParticleCulled = signBackHidden = hologramFast = 0;
         budgetCulledVisible = budgetCulledGlowing = 0;
         hiddenChestCulled = hiddenSignCulled = visibleBlockCulled = beaconCulled = nearCulled = blockTested = beaconTested = 0;
@@ -605,6 +1049,10 @@ public final class SmokeClient implements ClientModInitializer {
         if (EntityCulling.wasCulledLastFrame(visible.getId())) visibleCulled++;
         if (EntityCulling.wasCulledLastFrame(glowing.getId())) glowCulled++;
         if (EntityCulling.wasCulledLastFrame(named.getId())) namedCulled++;
+        if (EntityCulling.wasCulledLastFrame(displayChest.getId())) displayCulled++;
+        if (EntityCulling.wasCulledLastFrame(markerChest.getId())) markerCulled++;
+        if (EntityCulling.wasTestedLastFrame(displayChest.getId())) displayTested++;
+        if (EntityCulling.wasTestedLastFrame(markerChest.getId())) markerTested++;
         if (EntityCulling.wasNameTagOnlyLastFrame(named.getId())) namedTagOnly++;
         if (EntityCulling.wasTestedLastFrame(visible.getId())) visibleTested++;
         frameCulledMax = Math.max(frameCulledMax, EntityCulling.lastFrameCulled());
@@ -677,6 +1125,35 @@ public final class SmokeClient implements ClientModInitializer {
         report.append("screenshot: ").append(client.gameDirectory.toPath().resolve("screenshots").resolve(name).toAbsolutePath()).append('\n');
     }
 
+    private void checkMapUpdates(Minecraft client) {
+        Feature feature = Features.MAP_COLOR_UPDATES;
+        boolean wasEnabled = feature.runtimeEnabled();
+        expect(feature.setRuntimeEnabled(true) && feature.active(), "map color feature can run");
+        var manager = client.getMapTextureManager();
+        var id = new net.minecraft.world.level.saveddata.maps.MapId(2_000_000_000);
+        var data = net.minecraft.world.level.saveddata.maps.MapItemSavedData.createForClient((byte) 0, false, client.level.dimension());
+        var location = manager.prepareMapTexture(id, data);
+        try {
+            long conversions = dev.felle.optimizations.render.MapColorMirror.conversions();
+            long uploads = dev.felle.optimizations.render.MapColorMirror.uploads();
+            manager.update(id, data);
+            manager.prepareMapTexture(id, data);
+            expect(dev.felle.optimizations.render.MapColorMirror.conversions() == conversions
+                && dev.felle.optimizations.render.MapColorMirror.uploads() == uploads, "unchanged map must skip conversions and upload");
+            data.setColor(127, 127, (byte) 6);
+            manager.update(id, data);
+            manager.prepareMapTexture(id, data);
+            expect(dev.felle.optimizations.render.MapColorMirror.conversions() == conversions + 1
+                && dev.felle.optimizations.render.MapColorMirror.uploads() == uploads + 1, "one changed map pixel incurs one conversion");
+            var texture = (net.minecraft.client.renderer.texture.DynamicTexture) client.getTextureManager().getTexture(location);
+            int expected = net.minecraft.world.level.material.MapColor.getColorFromPackedId(6);
+            expect(texture.getPixels().getPixel(127, 127) == expected, "map body matches the vanilla color conversion");
+            report.append("map updates: unchanged image and one edge pixel checked\n");
+        } finally {
+            feature.setRuntimeEnabled(wasEnabled);
+        }
+    }
+
     private void checkMixins(String when) {
         for (Feature f : Features.ALL) {
             if (f.gateOpen() && !f.allMixinsApplied()) failures.add(f.id + " mixins not applied " + when + ": " + f.pendingMixins());
@@ -693,8 +1170,9 @@ public final class SmokeClient implements ClientModInitializer {
         restoreXray();
         checkMixins("at the end");
         for (Feature f : Features.ALL) {
-            if (f.tier == Tier.SAFE) expect(f.active(), f.id + " is not active at the end: " + f.status());
-            else expect(f.failure() == null && !f.runtimeEnabled(), f.id + " should be off again and unfailed at the end: " + f.status());
+            if (f.tier == Tier.SAFE) {
+                expect(f.runtimeEnabled() == Boot.configured(f), f.id + " setting was not restored: " + f.status());
+            } else expect(f.failure() == null && !f.runtimeEnabled(), f.id + " should be off again and unfailed at the end: " + f.status());
         }
         report.append('\n');
         for (String line : StatsReport.lines()) report.append(line).append('\n');

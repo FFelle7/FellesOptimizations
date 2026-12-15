@@ -4,6 +4,6 @@
   "package": "dev.felle.optimizations.mixin.core",
   "plugin": "dev.felle.optimizations.core.MixinGate",
   "compatibilityLevel": "JAVA_25",
-  "client": ["diag.MinecraftFrameMixin"],
+  "client": ["diag.MinecraftFrameMixin", "chunktrace.ClientChunkTraceMixin", "chunktrace.ChunkSectionReadTraceMixin"],
   "injectors": { "defaultRequire": 1 }
 }

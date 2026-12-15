@@ -82,7 +82,7 @@ public final class GameplayCaptureTests {
                 c.close(SECOND);
                 var s = c.result();
                 String[] row = s.csv(false).lines().skip(1).findFirst().orElseThrow().split(",", -1);
-                check(row.length == 15, "15 consistent columns: " + row.length);
+                check(row.length == 20, "20 consistent columns: " + row.length);
                 check(row[9].isEmpty() && row[10].isEmpty() && row[11].isEmpty(), "remote server columns are empty");
                 check(row[12].equals("128.000"), "decimal point stays locale neutral");
                 check(s.loadedChunks() == 1 && s.unloadedChunks() == 1, "chunk events captured");
@@ -115,6 +115,20 @@ public final class GameplayCaptureTests {
             var s = c.result();
             check(s.frames().fps() == 0 && s.rate(s.serverTicks()) == 0, "no divisions by zero");
             check(s.csv(true).lines().count() == 1, "empty CSV is header only");
+        });
+        t.test("foreground timing excludes menus and the first interval on resume", () -> {
+            GameplayCapture c = new GameplayCapture(0, 5);
+            c.frame(10, 10, false, false, false);
+            c.frame(20, 10, false, true, true);
+            c.frame(170_000_020, 170_000_000, false, false, false);
+            c.frame(180_000_020, 10_000_000, false, false, false);
+            c.close(180_000_020);
+            var result = c.result();
+            check(result.frames().over100Ms() == 1, "all-frame stall retained");
+            check(result.foregroundFrames().count() == 2, "two foreground intervals");
+            var out = new java.io.StringWriter();
+            c.writeFrames(out);
+            check(out.toString().contains("20,10,0,1,1"), "raw timeline retained the flags");
         });
         t.finish();
     }

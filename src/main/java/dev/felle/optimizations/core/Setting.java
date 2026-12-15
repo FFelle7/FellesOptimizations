@@ -47,8 +47,18 @@ public final class Setting {
     public static final Setting PREGEN_PARALLEL = new Setting("pregen_parallel", 8, 1, 64,
         "pregen_parallel: chunks /fellesopt pregen generates at the same time.");
 
+    public static final Setting HIDDEN_TICK_PLAYERS = new Setting("hidden_entity_tick_players", 1, 0, 1,
+        "hidden_entity_tick_players: 1 also slows down the client tick of other players you cannot see, 0 only mobs.");
+    public static final Setting DISTANT_DETAIL_DISTANCE = new Setting("distant_detail_distance", 24, 4, 256,
+        "distant_detail_distance: beyond this many blocks, distant_item_detail and distant_animation_half_rate apply.");
+    public static final Setting NAME_TAG_MAX_DISTANCE = new Setting("name_tag_max_distance", 32, 4, 64,
+        "name_tag_max_distance: with name_tag_distance on, name tags further away than this are hidden (vanilla: 64).");
+    public static final Setting LOCATOR_BAR_MAX_ICONS = new Setting("locator_bar_max_icons", 32, 1, 1024,
+        "locator_bar_max_icons: with locator_bar_limit on, only this many of the nearest players get a locator bar icon.");
+
     public static final List<Setting> ALL = List.of(ENTITY_BUDGET, SIGN_TEXT_DISTANCE, ITEM_LOD_DISTANCE, HIDDEN_TICK_INTERVAL,
-        HIDDEN_TICK_DISTANCE, GOVERNOR_MIN_DISTANCE, PREGEN_PARALLEL);
+        HIDDEN_TICK_DISTANCE, HIDDEN_TICK_PLAYERS, GOVERNOR_MIN_DISTANCE, PREGEN_PARALLEL, DISTANT_DETAIL_DISTANCE,
+        NAME_TAG_MAX_DISTANCE, LOCATOR_BAR_MAX_ICONS);
 
     public static Setting byKey(String key) {
         for (Setting s : ALL) if (s.key.equals(key)) return s;

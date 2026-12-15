@@ -59,6 +59,23 @@ public final class OcclusionVolumeTests {
             check(v.isSolid(1, 1, 1), "solid again");
         });
 
+        t.test("full sections share storage until edited and can become empty", () -> {
+            OcclusionVolume volume = new OcclusionVolume();
+            long[] full = new long[OcclusionVolume.WORDS];
+            java.util.Arrays.fill(full, -1L);
+            volume.setSection(-1, -1, 0, full);
+            volume.setSection(0, -1, 0, full);
+            volume.setBlock(-1, -1, 0, false);
+            check(!volume.isSolid(-1, -1, 0), "copy-on-write removes one block");
+            check(volume.isSolid(15, -1, 0), "another all-solid section stays intact");
+            check(java.util.Arrays.stream(full).allMatch(word -> word == -1L), "caller data stays full");
+            volume.setSection(1, -1, 0, new long[OcclusionVolume.WORDS]);
+            volume.setBlock(16, -16, 0, true);
+            volume.setBlock(16, -16, 0, false);
+            check(volume.sectionEmpty(16, -16, 0), "last cleared block removes the section");
+            volume.removeColumn(-1, 0, -4, 19);
+            check(volume.sectionEmpty(-1, -1, 0) && !volume.sectionEmpty(0, -1, 0), "bounded column removal");
+        });
         t.finish();
     }
 }

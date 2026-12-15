@@ -15,18 +15,24 @@ public final class CrashGuard {
     private final Path marker;
     private boolean previousLaunchFailed;
     private String previousStartedAt;
+    private String markerIdentity;
 
     public CrashGuard(Path marker) { this.marker = marker; }
 
     /** Checks for a leftover marker, then writes a fresh one. Returns true when the previous launch died early. */
     public boolean begin() {
-        previousLaunchFailed = Files.exists(marker);
-        if (previousLaunchFailed) {
-            try { previousStartedAt = Files.readString(marker, StandardCharsets.UTF_8).trim(); } catch (IOException ignored) { previousStartedAt = "?"; }
-        }
+        previousLaunchFailed = !Files.notExists(marker, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+        markerIdentity = null;
+        previousStartedAt = previousLaunchFailed ? "?" : null;
         try {
-            Files.createDirectories(marker.getParent());
-            Files.writeString(marker, Instant.now().toString(), StandardCharsets.UTF_8);
+            String expected = null;
+            if (previousLaunchFailed) {
+                if (!Files.isRegularFile(marker, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return true;
+                byte[] original = Files.readAllBytes(marker);
+                previousStartedAt = new String(original, StandardCharsets.UTF_8).trim();
+                expected = SettingsFiles.digest(original);
+            }
+            markerIdentity = SettingsFiles.publish(marker, Instant.now().toString(), true, expected);
         } catch (IOException ignored) {
             // A read-only config folder just means no crash guard.
         }
@@ -35,12 +41,24 @@ public final class CrashGuard {
 
     /** The client reached its menu: this launch counts as good. */
     public void reachedMenu() {
-        try { Files.deleteIfExists(marker); } catch (IOException ignored) { }
+        try {
+            if (markerIdentity != null && SettingsFiles.matches(marker, markerIdentity)) Files.deleteIfExists(marker);
+        } catch (IOException ignored) { }
     }
 
     public boolean previousLaunchFailed() { return previousLaunchFailed; }
 
     public String previousStartedAt() { return previousStartedAt; }
+
+    /** Optional startup experiments must be protected by this exact launch. */
+    public boolean ownsStartupMarker() {
+        if (previousLaunchFailed || markerIdentity == null) return false;
+        try {
+            return SettingsFiles.matches(marker, markerIdentity);
+        } catch (IOException | RuntimeException unavailable) {
+            return false;
+        }
+    }
 
     public Path marker() { return marker; }
 }

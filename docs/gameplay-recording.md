@@ -18,6 +18,8 @@ together, so automatic feature switching cannot contaminate a gameplay capture.
 
 ## Results
 
+A matching `*-frames.csv` records chronological frame-end offsets, interval durations and paused, menu and unfocused flags. The text report includes an additional foreground-only p95 and p99. All complete intervals remain in the original summary. `/fellesopt trace chunks start` starts the separate local chunk-install and lighting-callback trace.
+
 Chat shows average FPS, 1% and 0.1% lows, frames over 50 ms, the worst frame, client tick timings, and integrated-server
 tick timings when available. A text report and matching one-second CSV timeline are written under the game's
 `fellesoptimizations/` directory. For Lunar on this machine that is

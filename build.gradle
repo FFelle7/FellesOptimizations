@@ -8,13 +8,42 @@ base { archivesName = 'FellesOptimizations' }
 
 repositories { mavenCentral() }
 
+def neutralDirectory = file(providers.gradleProperty('neutralRunDir').getOrElse('build/neutral-bench')).canonicalFile
+def neutralNoSodium = providers.gradleProperty('neutralNoSodium').isPresent()
+def buildDirectory = layout.buildDirectory.get().asFile.canonicalFile
+if (!neutralDirectory.toPath().startsWith(buildDirectory.toPath()) || neutralDirectory == buildDirectory) {
+    throw new GradleException("The neutral benchmark requires an isolated subdirectory under " + buildDirectory)
+}
+
+loom { splitEnvironmentSourceSets() }
+
 sourceSets {
-    smoke {
+    autobench {
+        compileClasspath += sourceSets.main.output + sourceSets.client.output + sourceSets.client.compileClasspath
+    }
+    test {
+        compileClasspath += sourceSets.autobench.output
+        runtimeClasspath += sourceSets.autobench.output
+        compileClasspath += sourceSets.client.output + sourceSets.client.compileClasspath
+        runtimeClasspath += sourceSets.client.output + sourceSets.client.runtimeClasspath
+    }
+    serverTest {
         compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
         runtimeClasspath += sourceSets.main.output + sourceSets.main.runtimeClasspath
     }
+    neutral {
+        compileClasspath += sourceSets.client.compileClasspath - sourceSets.main.output
+        runtimeClasspath += sourceSets.client.runtimeClasspath - sourceSets.main.output - sourceSets.client.output
+        if (neutralNoSodium) runtimeClasspath -= files('libs/sodium-fabric-0.9.2+mc26.3.jar')
+    }
+    smoke {
+        compileClasspath += sourceSets.main.output + sourceSets.client.output + sourceSets.client.compileClasspath
+        runtimeClasspath += sourceSets.main.output + sourceSets.client.output + sourceSets.client.runtimeClasspath
+    }
 }
 configurations {
+    neutralImplementation.extendsFrom implementation
+    serverTestImplementation.extendsFrom implementation
     smokeImplementation.extendsFrom implementation
     smokeRuntimeOnly.extendsFrom runtimeOnly
 }
@@ -24,22 +53,100 @@ dependencies {
     implementation 'net.fabricmc:fabric-loader:0.20.1'
     implementation 'net.fabricmc.fabric-api:fabric-api:0.165.0+26.3'
     // Sodium (the build Lunar uses): compiled against for the options page, run in dev; never bundled.
-    compileOnly files('libs/sodium-fabric-0.9.2+mc26.3.jar')
-    localRuntime files('libs/sodium-fabric-0.9.2+mc26.3.jar')
+    clientCompileOnly files('libs/sodium-fabric-0.9.2+mc26.3.jar')
+    clientRuntimeOnly files('libs/sodium-fabric-0.9.2+mc26.3.jar')
 }
 
 loom {
     mods {
-        fellesoptimizations { sourceSet sourceSets.main }
+        fellesoptimizations {
+            sourceSet sourceSets.main
+            sourceSet sourceSets.client
+        }
         fellesoptimizations_smoke { sourceSet sourceSets.smoke }
+        fellesoptimizations_neutral { sourceSet sourceSets.neutral }
+        fellesoptimizations_server_test { sourceSet sourceSets.serverTest }
     }
     runs {
+        neutralClientBench {
+            client()
+            source sourceSets.neutral
+            runDir projectDir.toPath().relativize(neutralDirectory.toPath()).toString()
+            vmArg '-Xmx4G'
+            vmArg '-Dfellesvisuals.afk.off=true'
+            if (neutralNoSodium) vmArg '-Dfellesopt.neutralNoSodium=true'
+            ['neutralCount', 'neutralSeconds', 'neutralWindows', 'neutralWarmupTicks'].each { key ->
+                def value = providers.gradleProperty(key).orNull
+                if (value != null) vmArg '-Dfellesopt.' + key + '=' + value
+            }
+            def extraVmArgs = providers.gradleProperty('neutralExtraVmArgs').orNull
+            def loopbackPort = providers.gradleProperty('neutralJoinPort').orNull
+            if (loopbackPort != null) {
+                if (!(loopbackPort ==~ /[0-9]{4,5}/) || loopbackPort.toInteger() > 65535 || loopbackPort.toInteger() < 1024) {
+                    throw new GradleException('Invalid test server port')
+                }
+                vmArg '-Dfellesopt.neutralJoinPort=' + loopbackPort
+                programArg '--username=FellesJoinProbe'
+            }
+            if (extraVmArgs != null) {
+                extraVmArgs.split(',').each { arg ->
+                    def trimmed = arg.trim()
+                    if (!trimmed.isEmpty()) vmArg trimmed
+                }
+            }
+            def value = providers.gradleProperty('neutralJar').orNull
+            if (value != null) {
+                def selected = file(value).canonicalFile
+                if (!selected.isFile()) throw new GradleException("Missing neutral benchmark JAR: " + selected)
+                vmArg '-Dfabric.addMods=' + selected
+                vmArg '-Dfellesopt.neutralJar=' + selected
+            }
+            programArg '--width=1280'
+            programArg '--height=720'
+        }
+        serverParity {
+            server()
+            source sourceSets.serverTest
+            runDir 'build/server-parity'
+            vmArg '-Dfellesopt.traceServerChunks=true'
+            vmArg '-Dfabric-api.gametest'
+            vmArg '-Dfabric-api.gametest.report-file=reports/results.xml'
+            programArg 'nogui'
+        }
+        serverBootstrap {
+            server()
+            runDir 'build/server-bootstrap'
+            programArg '--initSettings'
+            programArg 'nogui'
+        }
         // Automated dev-client check: ./gradlew runSmokeClient (see src/smoke).
         smokeClient {
             client()
             source sourceSets.smoke
             runDir 'run-smoke'
-            vmArg '-Dfellesoptimizations.smoke=true'
+            if (providers.gradleProperty('xg2').isPresent()) {
+                vmArg '-Dfellesopt.xg2=true'
+            } else if (providers.gradleProperty('xg4').isPresent()) {
+                vmArg '-Dfellesopt.xg4=true'
+                vmArg '-Dfellesopt.gpuInstancedItems=true'
+                vmArg '-Dfellesopt.gpuTimestamps=true'
+            } else if (providers.gradleProperty('xg5').isPresent()) {
+                vmArg '-Dfellesopt.xg5=true'
+                vmArg '-Dfellesopt.gpuInstancedItems=true'
+                vmArg '-Dfellesopt.gpuInstancedModels=true'
+                vmArg '-Dfellesopt.gpuTimestamps=true'
+            } else if (providers.gradleProperty('p2').isPresent()) {
+                vmArg '-Dfellesopt.p2=true'
+                vmArg '-Dfellesopt.gpuInstancedParticles=true'
+                vmArg '-Dfellesopt.gpuTimestamps=true'
+            } else {
+                vmArg '-Dfellesoptimizations.smoke=true'
+            }
+            if (providers.gradleProperty('gpuInstancedItems').isPresent()) vmArg '-Dfellesopt.gpuInstancedItems=true'
+            if (providers.gradleProperty('gpuInstancedModels').isPresent()) vmArg '-Dfellesopt.gpuInstancedModels=true'
+            if (providers.gradleProperty('gpuInstancedParticles').isPresent()) vmArg '-Dfellesopt.gpuInstancedParticles=true'
+            if (providers.gradleProperty('packedParticles').isPresent()) vmArg '-Dfellesopt.packedParticles=true'
+            if (providers.gradleProperty('settingsSmoke').isPresent()) vmArg '-Dfellesoptimizations.smoke.settingsOnly=true'
             if (providers.gradleProperty('smokeProfile').isPresent()) vmArg '-Dfellesoptimizations.smoke.profile=true'
             vmArg '-Xmx4G'
             programArg '--width=1280'
@@ -50,8 +157,9 @@ loom {
         fullStackSmokeClient {
             client()
             source sourceSets.smoke
-            runDir 'run'
+            runDir providers.gradleProperty('fullStackRunDir').getOrElse('run')
             vmArg '-Dfellesoptimizations.smoke=true'
+            if (providers.gradleProperty('settingsSmoke').isPresent()) vmArg '-Dfellesoptimizations.smoke.settingsOnly=true'
             if (providers.gradleProperty('smokeProfile').isPresent()) vmArg '-Dfellesoptimizations.smoke.profile=true'
             // FellesVisuals' AFK film would take over the camera during the timed checks.
             vmArg '-Dfellesvisuals.afk.off=true'
@@ -66,11 +174,33 @@ loom {
             source sourceSets.smoke
             runDir 'run-players'
             vmArg '-Dfellesoptimizations.profile.players=true'
+            if (providers.gradleProperty('modelAudit').isPresent()) vmArg '-Dfellesoptimizations.profile.modelAudit=true'
+            if (providers.gradleProperty('gpuInstancedItems').isPresent()) vmArg '-Dfellesopt.gpuInstancedItems=true'
+            if (providers.gradleProperty('gpuInstancedModels').isPresent()) vmArg '-Dfellesopt.gpuInstancedModels=true'
+            if (providers.gradleProperty('gpuInstancedParticles').isPresent()) vmArg '-Dfellesopt.gpuInstancedParticles=true'
+            if (providers.gradleProperty('packedParticles').isPresent()) vmArg '-Dfellesopt.packedParticles=true'
+            if (providers.gradleProperty('gpuTimestamps').isPresent()) vmArg '-Dfellesopt.gpuTimestamps=true'
+            if (providers.gradleProperty('jfrOut').isPresent()) vmArg '-XX:StartFlightRecording=dumponexit=true,settings=profile,filename=' + providers.gradleProperty('jfrOut').get()
+            if (providers.gradleProperty('fixedCrowd').isPresent()) vmArg '-Dfellesoptimizations.profile.fixedCrowd=true'
+            if (providers.gradleProperty('shadowParity').isPresent()) vmArg '-Dfellesoptimizations.profile.shadowParity=true'
+            if (providers.gradleProperty('parityProperty').isPresent()) vmArg '-Dfellesoptimizations.profile.parityProperty=' + providers.gradleProperty('parityProperty').get()
             if (providers.gradleProperty('bots').isPresent()) vmArg '-Dfellesoptimizations.profile.bots=' + providers.gradleProperty('bots').get()
             vmArg '-Dfellesvisuals.afk.off=true'
             vmArg '-Xmx4G'
             programArg '--width=1280'
             programArg '--height=720'
+        }
+    }
+}
+
+tasks.named('runNeutralClientBench') {
+    doFirst {
+        neutralDirectory.mkdirs()
+        def options = new File(neutralDirectory, 'options.txt')
+        def text = options.isFile() ? options.getText('UTF-8') : ''
+        if (!text.readLines().contains('onboardAccessibility:false')) {
+            text = text.readLines().findAll { !it.startsWith('onboardAccessibility:') }.join(System.lineSeparator())
+            options.setText(text + System.lineSeparator() + 'onboardAccessibility:false' + System.lineSeparator(), 'UTF-8')
         }
     }
 }
@@ -85,6 +215,19 @@ processResources {
     filesMatching('fabric.mod.json') { expand version: project.version }
 }
 
+// Never package a one-shot command driver in the universal mod.
+tasks.register('autoBenchJar', Jar) {
+    group = 'verification'
+    from sourceSets.autobench.output
+    archiveFileName = 'local-autobench.jar'
+    destinationDirectory = layout.buildDirectory.dir('dev-tools')
+}
+
+tasks.withType(Jar).configureEach {
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
+}
+
 jar {
     from('LICENSE') { rename { "${it}_FellesOptimizations" } }
     from('COPYING') { rename { "${it}_FellesOptimizations" } }
@@ -95,6 +238,9 @@ jar {
 tasks.named('test') { enabled = false }
 [
     coreTest: 'dev.felle.optimizations.core.CoreTests',
+    storageCompatibilityTest: 'dev.felle.optimizations.core.StorageCompatibilityTests',
+    occlusionContractTest: 'dev.felle.optimizations.compat.FakeHaxCompatTests',
+    recoveryTest: 'dev.felle.optimizations.core.RecoveryTests',
     occlusionVolumeTest: 'dev.felle.optimizations.visibility.OcclusionVolumeTests',
     raycastTest: 'dev.felle.optimizations.visibility.RaycastTests',
     hysteresisTest: 'dev.felle.optimizations.visibility.HysteresisTests',
@@ -102,7 +248,11 @@ tasks.named('test') { enabled = false }
     diagnosticsTest: 'dev.felle.optimizations.diag.DiagTests',
     gameplayCaptureTest: 'dev.felle.optimizations.diag.GameplayCaptureTests',
     cullingLogicTest: 'dev.felle.optimizations.culling.CullingLogicTests',
-    simTest: 'dev.felle.optimizations.sim.SimTests'
+    simTest: 'dev.felle.optimizations.sim.SimTests',
+    cowLightTest: 'dev.felle.optimizations.sim.CowLightSectionSnapshotTest',
+    arenaPoolTest: 'dev.felle.optimizations.tools.ArenaPoolTests',
+    shaderTranslationTest: 'dev.felle.optimizations.render.ShaderTranslationTests',
+    renderLogicTest: 'dev.felle.optimizations.render.RenderLogicTests'
 ].each { taskName, entryPoint ->
     tasks.register(taskName, JavaExec) {
         group = 'verification'
