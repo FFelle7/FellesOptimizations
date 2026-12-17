@@ -105,6 +105,21 @@ public final class SharedChunkSections {
     }
 
     private static volatile Thread ownerThread;
+    private static MinecraftServer integrated;
+    private static long singleRecipientSkips;
+
+    static boolean shouldShare(boolean local, int players) { return !local || players > 1; }
+
+    /** Called at the packet writer on the server owner. Do not copy solo chunks into the LRU. */
+    public static boolean canSharePacket() {
+        if (!active || Thread.currentThread() != ownerThread) return false;
+        if (integrated == null || shouldShare(true, integrated.getPlayerCount())) return true;
+        if (!sealing && !CACHE.isEmpty()) clearInternal();
+        singleRecipientSkips++;
+        return false;
+    }
+
+    public static long singleRecipientSkips() { return singleRecipientSkips; }
     private static volatile boolean active;
     private static volatile Object epoch = new Object();
     private static Object cachedEpoch = epoch;
@@ -176,6 +191,7 @@ public final class SharedChunkSections {
             || !RevisionedPalette.class.isAssignableFrom(PalettedContainer.class)
             || !LevelChunkSectionCountsAccessor.class.isAssignableFrom(LevelChunkSection.class)) return;
         ownerThread = server.getRunningThread();
+        integrated = server.isDedicatedServer() ? null : server;
         epoch = new Object();
         clearInternal();
         resetCounters();
@@ -187,6 +203,7 @@ public final class SharedChunkSections {
         epoch = new Object();
         clearInternal();
         ownerThread = null;
+        integrated = null;
     }
 
     public static void onDataPackReloadStart() {
@@ -367,6 +384,7 @@ public final class SharedChunkSections {
     }
 
     public static void resetCounters() {
+        singleRecipientSkips = 0L;
         hits = misses = seals = sealNanos = copyNanos = 0L;
         staleInvalidations = evictions = unloadEvictions = fallbacks = aliasDisqualifications = 0L;
         bytesCopied = singletonAirHits = mixedHits = singletonAirSeals = mixedSeals = 0L;

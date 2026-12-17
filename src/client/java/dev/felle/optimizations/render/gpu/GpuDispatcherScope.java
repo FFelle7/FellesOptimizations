@@ -28,6 +28,35 @@ public final class GpuDispatcherScope {
 
     private GpuDispatcherScope() {}
 
+    public static final boolean LAZY_GEAR = Boolean.parseBoolean(System.getProperty("fellesopt.lazyGear", "true"));
+    private static long itemChecks, modelChecks, emptyItems, emptyModels;
+
+    /** A retained empty list and an absent key both mean no work in 26.3.
+     * Unknown storage, including a custom List with observable methods, takes the original path. */
+    public static boolean noGroups(java.util.Map<?, ?> groups, Object type) {
+        if (type == null || groups == null || groups.getClass() != java.util.IdentityHashMap.class) return false;
+        Object list = groups.get(type);
+        if (list == null) return !groups.containsKey(type);
+        return list.getClass() == java.util.ArrayList.class && ((java.util.ArrayList<?>) list).isEmpty();
+    }
+
+    public static boolean skipPhaseWalk(java.util.Map<?, ?> groups, Object type, boolean model) {
+        boolean absent = noGroups(groups, type);
+        if (model) {
+            modelChecks++;
+            if (absent) emptyModels++;
+        } else {
+            itemChecks++;
+            if (absent) emptyItems++;
+        }
+        return absent;
+    }
+
+    public static java.util.Map<String, Object> gearHealth() {
+        return java.util.Map.of("requested", LAZY_GEAR, "itemChecks", itemChecks, "modelChecks", modelChecks,
+                "skippedItemPhaseWalks", emptyItems, "skippedModelPhaseWalks", emptyModels);
+    }
+
     private static MethodHandle resolveProbe(String type, String method) {
         try {
             Class<?> cls = Class.forName(type);
@@ -53,8 +82,9 @@ public final class GpuDispatcherScope {
 
     /** The admission rule on its own, so it can be tested without a client. */
     public static GpuLane selectLane(boolean mainDispatcher, int nesting, GpuLane siblingPass, boolean siblingAllowed) {
+        if (nesting != 0) return null;
         if (mainDispatcher) return GpuLane.MAIN;
-        return nesting == 0 && siblingAllowed ? siblingPass : null;
+        return siblingAllowed ? siblingPass : null;
     }
 
     public static void enterPrepare(FeatureRenderDispatcher dispatcher) {

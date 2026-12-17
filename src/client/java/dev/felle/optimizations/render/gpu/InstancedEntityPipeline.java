@@ -120,6 +120,19 @@ public final class InstancedEntityPipeline {
         return RenderSystem.getCompiledPipelineNullable(inst);
     }
 
+    static boolean verifiedInstanceLayout() {
+        if (!registered || INSTANCED_BY_BASE.isEmpty()
+                || STATIC_ENTITY_FORMAT.getStepRate() != 0 || STATIC_ENTITY_FORMAT.getVertexSize() != 36
+                || ENTITY_INSTANCE_FORMAT.getStepRate() != 1 || ENTITY_INSTANCE_FORMAT.getVertexSize() != 116
+                || STATIC_ENTITY_VERTEX_STRIDE != 36 || ENTITY_INSTANCE_STRIDE != 116) return false;
+        for (RenderPipeline pipeline : INSTANCED_BY_BASE.values()) {
+            if (pipeline.getVertexFormatBinding(0) != STATIC_ENTITY_FORMAT
+                    || pipeline.getVertexFormatBinding(1) != ENTITY_INSTANCE_FORMAT
+                    || !VERTEX_SHADER.equals(pipeline.getShaders().get(ShaderType.VERTEX))) return false;
+        }
+        return true;
+    }
+
     public static boolean supports(RenderPipeline base) {
         return INSTANCED_BY_BASE.containsKey(base);
     }

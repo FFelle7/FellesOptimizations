@@ -56,6 +56,8 @@ public final class EntityBudget {
             limitSq = BudgetSelect.kthSmallest(distances, n, Setting.ENTITY_BUDGET.get());
             inFrame = limitSq != Double.POSITIVE_INFINITY;
         } catch (Throwable t) {
+            cameraEntity = null;
+            cameraRoot = null;
             Features.ENTITY_BUDGET.fail("beginFrame", t);
         }
     }
@@ -77,11 +79,22 @@ public final class EntityBudget {
 
     public static void endFrame() {
         inFrame = false;
+        cameraEntity = null;
+        cameraRoot = null;
         lastCulled = frameCulled;
         TOTAL_CULLED.addAndGet(frameCulled);
         IntOpenHashSet swap = lastCulledIds;
         lastCulledIds = culledIds;
         culledIds = swap;
+    }
+
+    public static void resetLevel() {
+        inFrame = false;
+        cameraEntity = null;
+        cameraRoot = null;
+        culledIds.clear();
+        lastCulledIds.clear();
+        if (distances.length > 1024) distances = new double[256];
     }
 
     private static boolean exempt(Entity e) {

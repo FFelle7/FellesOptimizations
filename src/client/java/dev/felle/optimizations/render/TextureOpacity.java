@@ -84,7 +84,45 @@ public final class TextureOpacity {
     }
 
     /** A token lets the model retain one classification without retaining the old texture or alpha image. */
-    private record CubeKey(long token, ModelPart.Cube cube) {}
+    private static final class CubeKey {
+        private long token;
+        private ModelPart.Cube cube;
+        private CubeKey(long token, ModelPart.Cube cube) {
+            this.token = token;
+            this.cube = cube;
+        }
+
+        @Override public int hashCode() { return 31 * Long.hashCode(token) + cube.hashCode(); }
+        @Override public boolean equals(Object other) {
+            return other instanceof CubeKey key && token == key.token && cube.equals(key.cube);
+        }
+    }
+
+    // Render-thread lookup only. Never insert this scratch key into the LRU or leave a model attached.
+    private static final CubeKey PROBE = new CubeKey(0, null);
+    public static long cubeHits, cubeMisses;
+    static int classifyCube(AlphaMap map, ModelPart.Cube cube) {
+        Integer flags;
+        PROBE.token = map.token;
+        PROBE.cube = cube;
+        try {
+            flags = CUBES.get(PROBE);
+        } finally {
+            PROBE.cube = null;
+        }
+        if (flags != null) {
+            cubeHits++;
+            return flags;
+        }
+        cubeMisses++;
+        flags = compute(map, cube);
+        CUBES.put(new CubeKey(map.token, cube), flags);
+        if (CUBES.size() > MAX_CUBES) {
+            CUBES.remove(CUBES.keySet().iterator().next());
+            evictions++;
+        }
+        return flags;
+    }
 
     private record Cached(WeakReference<AbstractTexture> texture, AlphaMap map) {}
     private record Pending(WeakReference<AbstractTexture> texture, Future<AlphaMap> result) {}
@@ -141,16 +179,7 @@ public final class TextureOpacity {
         if (map == UNKNOWN) return 0;
         CubeCache cache = (CubeCache) cube;
         if (cache.fellesopt$opacityToken() == map.token) return cache.fellesopt$opacityFlags();
-        CubeKey key = new CubeKey(map.token, cube);
-        Integer flags = CUBES.get(key);
-        if (flags == null) {
-            flags = compute(map, cube);
-            CUBES.put(key, flags);
-            if (CUBES.size() > MAX_CUBES) {
-                CUBES.remove(CUBES.keySet().iterator().next());
-                evictions++;
-            }
-        }
+        int flags = classifyCube(map, cube);
         cache.fellesopt$setOpacity(map.token, flags);
         return flags;
     }

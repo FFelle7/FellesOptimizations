@@ -2,6 +2,7 @@ package dev.felle.optimizations.culling;
 
 import static dev.felle.optimizations.TestSupport.check;
 
+import com.mojang.blaze3d.vertex.PoseStack;
 import dev.felle.optimizations.TestSupport;
 import java.util.Arrays;
 import java.util.Random;
@@ -10,6 +11,35 @@ import java.util.Random;
 public final class CullingLogicTests {
     public static void main(String[] args) {
         TestSupport t = new TestSupport("CullingLogic");
+
+        t.test("name-only submit restores the parent pose after nested renderer failures", () -> {
+            PoseStack poses = new PoseStack();
+            poses.pushPose();
+            poses.translate(4, 5, 6);
+            PoseStack.Pose parent = poses.last();
+            var failure = new IllegalStateException("name display failed");
+            int[] calls = {0};
+            for (int depth : new int[]{-1, 0, 1, 2}) {
+                try {
+                    EntityCulling.submitNameOnly((state, stack, collector, camera) -> {
+                        calls[0]++;
+                        check(stack == poses && stack.last() != parent, "isolated name pose");
+                        check(stack.last().pose().m30() == 5 && stack.last().pose().m31() == 7
+                                && stack.last().pose().m32() == 9, "translated pose");
+                        for (int i = 0; i < depth; i++) stack.pushPose();
+                        if (depth >= 0) throw failure;
+                    }, null, poses, null, null, 1, 2, 3);
+                    check(depth < 0, "renderer failure swallowed");
+                } catch (IllegalStateException thrown) {
+                    check(thrown == failure && depth >= 0, "preserve failure for dispatcher");
+                }
+                check(poses.last() == parent && parent.pose().m30() == 4 && parent.pose().m31() == 5
+                        && parent.pose().m32() == 6, "restore parent before fallback");
+            }
+            check(calls[0] == 4, "one renderer call per submit");
+            poses.popPose();
+            check(poses.isEmpty(), "preserve caller depth");
+        });
 
         t.test("sign sides agree with vanilla's front/back rule wherever a side is dropped", () -> {
             Random random = new Random(26_3L);

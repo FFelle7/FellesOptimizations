@@ -2,7 +2,6 @@ package dev.felle.optimizations.render.gpu;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
-import com.mojang.renderpearl.api.device.GpuDevice;
 import com.mojang.renderpearl.api.pipeline.IndexType;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -11,6 +10,8 @@ import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Objects;
+import java.util.function.Supplier;
 import net.minecraft.client.model.geom.builders.UVPair;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.rendertype.RenderType;
@@ -66,6 +67,7 @@ public final class GpuItemMeshCache implements AutoCloseable {
         NONE,
         EMPTY_QUADS,
         MUTABLE_LIST,
+        UNSUPPORTED_NORMAL,
         INVALID_MATERIAL,
         MIXED_MATERIAL,
         BLENDING_OR_SORTING,
@@ -73,7 +75,8 @@ public final class GpuItemMeshCache implements AutoCloseable {
         ANIMATED_SPRITE,
         NON_FINITE_POS,
         TOO_MANY_QUADS,
-        OVER_BUDGET
+        OVER_BUDGET,
+        STALE_GENERATION
     }
 
     /** Negative cache sentinel so rejected immutable lists are not rescanned every submit. */
@@ -87,7 +90,12 @@ public final class GpuItemMeshCache implements AutoCloseable {
         }
     }
 
+    interface BufferFactory {
+        GpuBuffer create(Supplier<String> label, int usage, ByteBuffer data);
+    }
+
     private final FencedInstanceRing retirementOwner;
+    private final BufferFactory buffers;
     // LinkedHashMap in access-order for LRU eviction, wrapped by identity keys via IdentityWrapper.
     private final LinkedHashMap<IdentityKey, CacheSlot> lru = new LinkedHashMap<>(128, 0.75f, true);
     private final IdentityHashMap<List<BakedQuad>, IdentityKey> keyPool = new IdentityHashMap<>();
@@ -106,7 +114,12 @@ public final class GpuItemMeshCache implements AutoCloseable {
     private long uploads;
 
     public GpuItemMeshCache(FencedInstanceRing retirementOwner) {
+        this(retirementOwner, (label, usage, data) -> RenderSystem.getDevice().createBuffer(label, usage, data));
+    }
+
+    GpuItemMeshCache(FencedInstanceRing retirementOwner, BufferFactory buffers) {
         this.retirementOwner = retirementOwner;
+        this.buffers = buffers;
     }
 
     public long generation() {
@@ -165,9 +178,16 @@ public final class GpuItemMeshCache implements AutoCloseable {
         if (key != null) {
             CacheSlot slot = lru.get(key);
             if (slot != null) {
+                // A failed retirement leaves the unfenced buffer owned by this cache.
+                // Do not hand it out, or replace its only reference with a new upload.
+                if (slot.mesh != null && slot.mesh.generation != generation) {
+                    if (outReject != null) outReject[0] = RejectReason.STALE_GENERATION;
+                    return null;
+                }
                 hits++;
                 if (slot.mesh != null) {
-                    slot.mesh.lastUsedFrame = currentFrame;
+                    // Auxiliary passes cannot unpin a pending main-frame mesh.
+                    if (mayEvict) slot.mesh.lastUsedFrame = currentFrame;
                     if (outReject != null) outReject[0] = RejectReason.NONE;
                     return slot.mesh;
                 }
@@ -235,18 +255,37 @@ public final class GpuItemMeshCache implements AutoCloseable {
             }
         }
 
+        if (!SodiumGpuCompat.supportsItemNormals()) {
+            if (outReject != null) outReject[0] = RejectReason.UNSUPPORTED_NORMAL;
+            return null;
+        }
+        return uploadValidated(quads, singleMaterial, singleGlintMaterial, spriteList, currentFrame, mayEvict, outReject);
+    }
+
+    /** Called once for a validated cache miss. The material checks require the live game renderer. */
+    MeshEntry uploadValidated(List<BakedQuad> quads, RenderType singleMaterial, RenderType singleGlintMaterial,
+                              List<TextureAtlasSprite> spriteList, long currentFrame, boolean mayEvict,
+                              RejectReason[] outReject) {
+        int quadCount = quads.size();
         long vertexBytes = (long) quadCount * 4L * InstancedItemPipeline.STATIC_VERTEX_STRIDE;
-        long neededIndexBytes = quadCount > sharedIndexCapacityQuads ? computeIndexBufferBytes(quadCount) : 0L;
-        if (!ensureBudget(vertexBytes + neededIndexBytes, currentFrame, mayEvict)) {
+        int targetQuads = Math.max(sharedIndexCapacityQuads, Math.max(64, Integer.highestOneBit(quadCount - 1) << 1));
+        long indexGrowth = (long) (targetQuads - sharedIndexCapacityQuads) * 6 * Short.BYTES;
+        if (!ensureBudget(vertexBytes + indexGrowth, currentFrame, mayEvict)) {
             if (outReject != null) outReject[0] = RejectReason.OVER_BUDGET;
             return null;
         }
-        ensureSharedIndices(quadCount, currentFrame);
+        if (indexGrowth != 0) replaceSharedIndices(targetQuads, currentFrame);
 
         ByteBuffer buf = ByteBuffer.allocateDirect((int) vertexBytes).order(ByteOrder.nativeOrder());
         for (int i = 0; i < quadCount; i++) {
             BakedQuad quad = quads.get(i);
-            int packedNormal = SodiumGpuCompat.packedLocalNormal(quad);
+            int packedNormal;
+            try {
+                packedNormal = SodiumGpuCompat.packedLocalNormal(quad);
+            } catch (UnsupportedOperationException unavailable) {
+                if (outReject != null) outReject[0] = RejectReason.UNSUPPORTED_NORMAL;
+                return null;
+            }
             for (int v = 0; v < 4; v++) {
                 Vector3fc pos = quad.position(v);
                 long packedUv = quad.packedUV(v);
@@ -260,18 +299,17 @@ public final class GpuItemMeshCache implements AutoCloseable {
         }
         buf.flip();
 
-        GpuDevice device = RenderSystem.getDevice();
-        GpuBuffer vbo = device.createBuffer(
+        GpuBuffer vbo = Objects.requireNonNull(buffers.create(
             () -> "fellesopt-item-mesh-g" + generation + "-q" + quadCount,
             GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_COPY_DST,
-            buf);
+            buf), "Missing item vertex buffer");
         uploads++;
         staticVertexBytes += vertexBytes;
         peakStaticBytes = Math.max(peakStaticBytes, staticGpuBytes());
 
         MeshEntry entry = new MeshEntry(
             generation, quads, singleMaterial, singleGlintMaterial, vbo, quadCount, vertexBytes,
-            spriteList.toArray(TextureAtlasSprite[]::new), currentFrame);
+            spriteList.toArray(TextureAtlasSprite[]::new), mayEvict ? currentFrame : Long.MIN_VALUE);
         IdentityKey key = new IdentityKey(quads);
         keyPool.put(quads, key);
         lru.put(key, new CacheSlot(entry, RejectReason.NONE));
@@ -291,9 +329,8 @@ public final class GpuItemMeshCache implements AutoCloseable {
 
     private boolean ensureBudget(long additionalBytes, long currentFrame, boolean mayEvict) {
         if (additionalBytes > MAX_STATIC_GPU_BYTES) return false;
-        if (!mayEvict) {
-            return lru.size() < MAX_TEMPLATES && staticGpuBytes() + additionalBytes <= MAX_STATIC_GPU_BYTES;
-        }
+        if (lru.size() < MAX_TEMPLATES && staticGpuBytes() + additionalBytes <= MAX_STATIC_GPU_BYTES) return true;
+        if (!mayEvict) return false;
         Iterator<java.util.Map.Entry<IdentityKey, CacheSlot>> it = lru.entrySet().iterator();
         while ((lru.size() >= MAX_TEMPLATES || staticGpuBytes() + additionalBytes > MAX_STATIC_GPU_BYTES) && it.hasNext()) {
             java.util.Map.Entry<IdentityKey, CacheSlot> oldest = it.next();
@@ -302,26 +339,22 @@ public final class GpuItemMeshCache implements AutoCloseable {
             if (slot.mesh != null && slot.mesh.lastUsedFrame == currentFrame) {
                 continue;
             }
+            retire(slot.mesh, currentFrame);
             it.remove();
             keyPool.remove(oldest.getKey().list);
             evictions++;
-            if (slot.mesh != null && !slot.mesh.retired) {
-                slot.mesh.retired = true;
-                staticVertexBytes -= slot.mesh.vertexBytes;
-                retirementOwner.retireBuffer(slot.mesh.vertexBuffer, slot.mesh.vertexBytes, currentFrame);
-            }
         }
         return lru.size() < MAX_TEMPLATES && staticGpuBytes() + additionalBytes <= MAX_STATIC_GPU_BYTES;
     }
 
-    private static long computeIndexBufferBytes(int quadCount) {
-        int targetQuads = Math.max(64, Integer.highestOneBit(quadCount - 1) << 1);
-        return (long) targetQuads * 6L * 2L; // uint16 indices (max 16,383 quads = 65,532 verts < 65,536)
+    private void retire(MeshEntry mesh, long currentFrame) {
+        if (mesh == null) return;
+        retirementOwner.retireBuffer(mesh.vertexBuffer, mesh.vertexBytes, currentFrame);
+        mesh.retired = true;
+        staticVertexBytes -= mesh.vertexBytes;
     }
 
-    private void ensureSharedIndices(int quadCount, long currentFrame) {
-        if (sharedIndexBuffer != null && sharedIndexCapacityQuads >= quadCount) return;
-        int targetQuads = Math.max(64, Integer.highestOneBit(Math.max(1, quadCount) - 1) << 1);
+    private void replaceSharedIndices(int targetQuads, long currentFrame) {
         int indexCount = targetQuads * 6;
         int bytes = indexCount * 2;
         ByteBuffer idx = ByteBuffer.allocateDirect(bytes).order(ByteOrder.nativeOrder());
@@ -336,14 +369,12 @@ public final class GpuItemMeshCache implements AutoCloseable {
             idx.putShort((short) base);
         }
         idx.flip();
-        if (sharedIndexBuffer != null) {
-            retirementOwner.retireBuffer(sharedIndexBuffer, sharedIndexBytes, currentFrame);
-        }
-        GpuDevice device = RenderSystem.getDevice();
-        sharedIndexBuffer = device.createBuffer(
+        GpuBuffer replacement = buffers.create(
             () -> "fellesopt-item-quad-ibo-" + targetQuads,
             GpuBuffer.USAGE_INDEX | GpuBuffer.USAGE_COPY_DST,
             idx);
+        sharedIndexBuffer = retirementOwner.replaceIndexBuffer(sharedIndexBuffer, sharedIndexBytes,
+                replacement, bytes, currentFrame);
         sharedIndexType = IndexType.SHORT;
         sharedIndexCapacityQuads = targetQuads;
         sharedIndexBytes = bytes;
@@ -353,16 +384,14 @@ public final class GpuItemMeshCache implements AutoCloseable {
     /** Immediately invalidates lookups and moves all live static meshes to fenced retirement. */
     public void invalidateGeneration(long currentFrame) {
         generation++;
-        for (CacheSlot slot : lru.values()) {
-            if (slot.mesh != null && !slot.mesh.retired) {
-                slot.mesh.retired = true;
-                staticVertexBytes -= slot.mesh.vertexBytes;
-                retirementOwner.retireBuffer(slot.mesh.vertexBuffer, slot.mesh.vertexBytes, currentFrame);
-            }
+        // Remove only successfully transferred meshes. A retry sees the unfenced remainder.
+        var it = lru.entrySet().iterator();
+        while (it.hasNext()) {
+            var entry = it.next();
+            retire(entry.getValue().mesh, currentFrame);
+            it.remove();
+            keyPool.remove(entry.getKey().list);
         }
-        lru.clear();
-        keyPool.clear();
-        staticVertexBytes = 0L;
     }
 
     @Override
@@ -370,8 +399,8 @@ public final class GpuItemMeshCache implements AutoCloseable {
         generation++;
         for (CacheSlot slot : lru.values()) {
             if (slot.mesh != null && !slot.mesh.retired) {
-                slot.mesh.retired = true;
                 if (!slot.mesh.vertexBuffer.isClosed()) slot.mesh.vertexBuffer.close();
+                slot.mesh.retired = true;
             }
         }
         lru.clear();

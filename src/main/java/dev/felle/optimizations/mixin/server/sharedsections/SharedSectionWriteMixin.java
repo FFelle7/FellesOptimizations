@@ -21,7 +21,7 @@ abstract class SharedSectionWriteMixin {
         target = "Lnet/minecraft/world/level/chunk/LevelChunkSection;write(Lnet/minecraft/network/FriendlyByteBuf;)V"))
     private static void fellesopt$writeSharedSection(LevelChunkSection section, FriendlyByteBuf buffer,
                                                      Operation<Void> original) {
-        if (!(section instanceof LevelChunkSectionCountsAccessor counts)
+        if (!SharedChunkSections.canSharePacket() || !(section instanceof LevelChunkSectionCountsAccessor counts)
             || !SharedChunkSections.tryWrite(section, counts.fellesopt$nonEmptyBlockCount(),
             counts.fellesopt$fluidCount(), buffer, original::call)) {
             original.call(section, buffer);

@@ -120,7 +120,7 @@ public final class SodiumOptionsPage implements ConfigEntryPoint {
                 .setDefaultValue(setting.defaultValue).setRange(setting.min, setting.max, 1)
                 .setValueFormatter(value -> Component.literal(Integer.toString(value)))
                 .setImpact(OptionImpact.VARIES).setStorageHandler(() -> { })
-                .setBinding(value -> Boot.persistSetting(setting, value), setting::get));
+                .setBinding(value -> saved(Boot.tryPersistSetting(setting, value)), setting::get));
         }
         return builder.createOptionPage().setName(Component.literal("Tuning")).addOptionGroup(group);
     }
@@ -134,8 +134,7 @@ public final class SodiumOptionsPage implements ConfigEntryPoint {
                 .setDefaultValue(true).setImpact(OptionImpact.VARIES).setStorageHandler(() -> { })
                 .setEnabled(Features.PARTICLE_SETTINGS.active())
                 .setBinding(on -> {
-                    Boot.persistEffect(setting, on);
-                    Minecraft.getInstance().particleEngine.clearParticles();
+                    if (saved(Boot.tryPersistEffect(setting, on))) Minecraft.getInstance().particleEngine.clearParticles();
                 }, setting::get);
             if (setting != EffectSetting.PARTICLES) option.setEnabledProvider(
                 state -> Features.PARTICLE_SETTINGS.active() && state.readBooleanOption(id("effects/particles")), id("effects/particles"));
@@ -151,8 +150,7 @@ public final class SodiumOptionsPage implements ConfigEntryPoint {
                 .setDefaultValue(true).setImpact(OptionImpact.VARIES).setStorageHandler(() -> { })
                 .setEnabledProvider(state -> Features.PARTICLE_SETTINGS.active() && state.readBooleanOption(id("effects/particles")), id("effects/particles"))
                 .setBinding(on -> {
-                    Boot.persistParticle(type.toString(), on);
-                    Minecraft.getInstance().particleEngine.clearParticles();
+                    if (saved(Boot.tryPersistParticle(type.toString(), on))) Minecraft.getInstance().particleEngine.clearParticles();
                 }, () -> Boot.particleEnabled(type.toString())));
         });
         return page.addOptionGroup(types);
@@ -176,11 +174,29 @@ public final class SodiumOptionsPage implements ConfigEntryPoint {
             .setEnabled(f.conflictMod() == null && f.failure() == null && !f.safeModeBlocked())
             .setStorageHandler(() -> { })
             .setBinding(on -> {
-                Boot.persist(f, on);
-                f.setRuntimeEnabled(on);
-            }, () -> f.runtimeSwitchable ? f.runtimeEnabled() : Boot.configured(f));
+                if (saved(Boot.tryPersist(f, on))) f.setRuntimeEnabled(on);
+            }, () -> Boot.configured(f));
         if (!f.runtimeSwitchable) b.setFlags(OptionFlag.REQUIRES_GAME_RESTART);
         return b;
+    }
+
+    private static boolean showedWriteError;
+
+    private static boolean saved(boolean written) {
+        if (!written && !showedWriteError) {
+            showedWriteError = true;
+            // Let Sodium finish applying the option batch before refreshing its controls.
+            Minecraft mc = Minecraft.getInstance();
+            Screen original = mc.gui.screen();
+            mc.schedule(() -> {
+                showedWriteError = false;
+                Screen parent = mc.gui.screen();
+                if (parent == original) ConfigManager.CONFIG.resetAllOptionsFromBindings();
+                mc.gui.setScreen(new AlertScreen(() -> mc.gui.setScreen(parent),
+                    Component.literal("Performance settings not saved"), Component.literal(Boot.settingsProblem())));
+            });
+        }
+        return written;
     }
 
     private static String displayName(String id) {

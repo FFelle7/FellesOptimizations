@@ -12,6 +12,7 @@
     "entity.EntityRendererInvoker",
     "blockentity.LevelExtractorBlockEntityMixin",
     "blockentity.BlockEntityRenderDispatcherMixin",
+    "particle.ParticlePositionAccessor",
     "particle.ParticleEngineFrameMixin",
     "particle.QuadParticleGroupMixin",
     "signtext.SignTextSideMixin",

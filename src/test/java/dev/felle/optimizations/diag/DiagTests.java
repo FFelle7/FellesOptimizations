@@ -5,10 +5,66 @@ import static dev.felle.optimizations.TestSupport.near;
 
 import dev.felle.optimizations.TestSupport;
 import java.util.List;
+import java.util.Map;
 
 public final class DiagTests {
     public static void main(String[] args) {
         TestSupport t = new TestSupport("Diagnostics");
+
+        t.test("saving a storage request changes the next launch without relabeling the running renderer", () -> {
+            Map<String,Object> startup = Map.of("requested", false, "selected", false, "rendererLive", false,
+                    "allocator", "unobserved", "reason", "not requested");
+            var next = OptimizationHealth.storageSnapshot(startup, true, null);
+            check(next.get("savedPreference").equals(true) && next.get("requestOnRestart").equals(true)
+                    && next.get("launcherOverride").equals("none") && next.get("restartPending").equals(true),
+                    "Missing pending opt-in");
+            check(next.get("requested").equals(false) && next.get("allocator").equals("unobserved")
+                    && !startup.containsKey("savedPreference"), "Startup evidence changed");
+            String text = OptimizationHealth.storageSummary(next);
+            check(text.contains("Minecraft chooses storage") && text.contains("Restart to request"), text);
+            var reverted = OptimizationHealth.storageSnapshot(startup, false, null);
+            check(reverted.get("restartPending").equals(false)
+                    && !OptimizationHealth.storageSummary(reverted).contains("Restart"), "Undo left a pending change");
+        });
+        t.test("live storage status follows the renderer permit through opt-out and context teardown", () -> {
+            Map<String,Object> device = new java.util.HashMap<>(Map.of("requested", true, "selected", true,
+                    "rendererLive", true, "allocator", "persistent", "failures", 0));
+            var next = OptimizationHealth.storageSnapshot(device, false, null);
+            String text = OptimizationHealth.storageSummary(next);
+            check(next.get("requestOnRestart").equals(false) && next.get("restartPending").equals(true)
+                    && text.contains("running with persistent storage") && text.contains("Restart to turn it off"), text);
+            device.put("rendererLive", false);
+            String closed = OptimizationHealth.storageSummary(OptimizationHealth.storageSnapshot(device, true, null));
+            check(closed.contains("inactive") && !closed.contains("running"), closed);
+            String cleared = OptimizationHealth.storageSummary(OptimizationHealth.storageSnapshot(device, false, null));
+            check(cleared.contains("Restart to clear the request"), cleared);
+        });
+        t.test("launcher overrides win in either direction and malformed values are redacted", () -> {
+            var on = OptimizationHealth.storageSnapshot(Map.of("requested", true, "rendererLive", true),
+                    false, "TRUE");
+            check(on.get("launcherOverride").equals("on") && on.get("requestOnRestart").equals(true)
+                    && on.get("restartPending").equals(false)
+                    && OptimizationHealth.storageSummary(on).contains("launcher overrides it and requests"),
+                    "Forced request hidden");
+            for (String value : new String[]{"False", "", "unexpected-private-value"}) {
+                var off = OptimizationHealth.storageSnapshot(Map.of("requested", false), true, value);
+                boolean valid = "false".equalsIgnoreCase(value);
+                String text = OptimizationHealth.storageSummary(off);
+                check(off.get("launcherOverride").equals(valid ? "off" : "invalid")
+                        && off.get("requestOnRestart").equals(false) && off.get("restartPending").equals(false)
+                        && text.contains("keeps the experiment off") && !text.contains("Restart to request")
+                        && !off.toString().contains("unexpected-private-value"), text);
+            }
+        });
+        t.test("a blocked experiment reports its cause without claiming the stock allocator is disabled", () -> {
+            for (String reason : List.of("storage session unclean", "safe mode", "no stock exclusion")) {
+                var status = OptimizationHealth.storageSnapshot(Map.of("requested", true, "selected", false,
+                        "rendererLive", false, "allocator", "persistent", "reason", reason), true, null);
+                String text = OptimizationHealth.storageSummary(status);
+                check(text.contains("Minecraft chooses storage") && text.contains(reason)
+                        && !text.contains("running") && !text.contains("Restart"), text);
+            }
+        });
 
         t.test("chunk telemetry isolates senders, dimensions, and recording epochs", () -> {
             ChunkVisibilityLatency.reset();
@@ -48,6 +104,64 @@ public final class DiagTests {
             String report = ChunkVisibilityLatency.summary();
             check(report.contains("eligible=1") && report.contains("awaitingEligibility=510")
                 && report.contains("unresolvedRemoved=3") && report.contains("nbr8->eligible(n=0)"), report);
+            ChunkVisibilityLatency.reset();
+        });
+
+        t.test("forward stages use the same completed installations and exclude missing observations", () -> {
+            ChunkVisibilityLatency.reset();
+            var sender = new ChunkVisibilityLatency.Sender();
+            var dimension = new Object();
+            for (int x = 1; x <= 4; x++) {
+                sender.pending(dimension, x);
+                sender.dispatch(dimension, x, x != 2, true);
+                ChunkVisibilityLatency.onClientReceived(x);
+                ChunkVisibilityLatency.onClientChunkInstalled(x, 64);
+            }
+            ChunkVisibilityLatency.pollFirstVisible((x,y,z) -> {
+                check(!Thread.holdsLock(ChunkVisibilityLatency.class), "Renderer blocked sender");
+                return x < 4;
+            }, (x,z) -> {
+                check(!Thread.holdsLock(ChunkVisibilityLatency.class), "Neighbor query blocked sender");
+                return x != 3;
+            });
+            String report = ChunkVisibilityLatency.summary();
+            check(report.contains("eligible=3") && report.contains("queue->eligible_fwd(n=2 "), report);
+            for (String stage : List.of("queue->install", "install->nbr8", "nbr8->eligible", "queue->eligible")) {
+                check(report.contains("matched_fwd_" + stage + "(n=1 total=1 "), report);
+            }
+            ChunkVisibilityLatency.pollFirstVisible((x,y,z) -> true);
+            check(ChunkVisibilityLatency.summary().contains("matched_fwd_queue->eligible(n=2 "), "Lost earlier neighbors");
+            ChunkVisibilityLatency.reset();
+            check(ChunkVisibilityLatency.summary().contains("matched_fwd_queue->eligible(n=0)"), "Stale window");
+        });
+
+        t.test("stale and incomplete probe batches cannot publish into another installation", () -> {
+            ChunkVisibilityLatency.reset();
+            ChunkVisibilityLatency.onClientReceived(-1L);
+            ChunkVisibilityLatency.onClientChunkInstalled(-1L, 70);
+            ChunkVisibilityLatency.pollFirstVisible((x,y,z) -> {
+                ChunkVisibilityLatency.reset();
+                ChunkVisibilityLatency.onClientReceived(-1L);
+                ChunkVisibilityLatency.onClientChunkInstalled(-1L, 90);
+                return true;
+            }, (x,z) -> true);
+            check(ChunkVisibilityLatency.summary().contains("awaitingEligibility=1"), "Old batch resolved new column");
+            var failure = new IllegalStateException("simulated failure");
+            try {
+                ChunkVisibilityLatency.pollFirstVisible((x,y,z) -> { throw failure; }, (x,z) -> true);
+                check(false, "Probe failure was swallowed");
+            } catch (IllegalStateException expected) {
+                check(expected == failure, "Wrong failure");
+            }
+            ChunkVisibilityLatency.pollFirstVisible((x,y,z) -> x == -1 && z == -1 && y == 90);
+            String report = ChunkVisibilityLatency.summary();
+            check(report.contains("eligible=1") && report.contains("install->nbr8(n=0)"), report);
+            ChunkVisibilityLatency.onClientReceived(2);
+            ChunkVisibilityLatency.onClientChunkInstalled(2, 70);
+            ChunkVisibilityLatency.onClientChunkInstalled(2, 80);
+            ChunkVisibilityLatency.pollFirstVisible((x,y,z) -> true);
+            report = ChunkVisibilityLatency.summary();
+            check(report.contains("eligible=1") && report.contains("unresolvedRemoved=1"), report);
             ChunkVisibilityLatency.reset();
         });
 

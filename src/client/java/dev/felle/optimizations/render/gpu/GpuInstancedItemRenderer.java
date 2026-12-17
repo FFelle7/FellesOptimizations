@@ -29,7 +29,7 @@ import org.slf4j.LoggerFactory;
 /**
  * Persistent GPU-resident instanced item renderer.
  *
- * <p>Owns the bounded {@link GpuItemMeshCache}, 3-slot {@link FencedInstanceRing} (3 × 1 MiB dynamic instance slots,
+ * <p>Owns the bounded {@link GpuItemMeshCache}, 3-slot {@link FencedInstanceRing} (3 Ãƒâ€” 1 MiB dynamic instance slots,
  * 3 MiB static mesh cap, 8 MiB combined ceiling), per-frame CPU staging buffer and optional GPU timestamp queries.
  * Render-thread only. Fails closed to vanilla on any unsupported pass, shader pack, OIT stage, budget pressure or
  * runtime error.
@@ -131,6 +131,7 @@ public final class GpuInstancedItemRenderer implements AutoCloseable {
 
     private final GpuLane lane;
     private final FencedInstanceRing ring;
+    private final int maxInstancesPerFrame;
     private final GpuItemMeshCache meshCache;
     private final GpuTimestampProfiler gpuProfiler = new GpuTimestampProfiler();
 
@@ -168,8 +169,11 @@ public final class GpuInstancedItemRenderer implements AutoCloseable {
 
     private GpuInstancedItemRenderer(GpuLane lane, GpuInstancedItemRenderer geometryOwner) {
         this.lane = lane;
+        int slots = dev.felle.optimizations.core.HardwareCapabilityProfile.recommendedRingSlotsForSystem(6);
+        long maxSlotBytes = dev.felle.optimizations.core.HardwareCapabilityProfile.recommendedMaxSlotBytesForSystem(MAX_BYTES_PER_SLOT);
         this.ring = new FencedInstanceRing(lane == GpuLane.MAIN ? "fellesopt-item-inst" : "fellesopt-item-inst-" + lane.name().toLowerCase(Locale.ROOT),
-            RING_SLOTS, MAX_BYTES_PER_SLOT);
+            slots, maxSlotBytes);
+        this.maxInstancesPerFrame = (int) (this.ring.maxBytesPerSlot() / InstancedItemPipeline.INSTANCE_STRIDE);
         this.meshCache = geometryOwner == null ? new GpuItemMeshCache(ring) : geometryOwner.meshCache;
     }
 
@@ -211,23 +215,25 @@ public final class GpuInstancedItemRenderer implements AutoCloseable {
 
     public void invalidateWorldOrResources() {
         meshCache.invalidateGeneration(currentFrameId);
+        if (cpuStaging.capacity() > 64 * 1024) {
+            cpuStaging = ByteBuffer.allocateDirect(64 * 1024).order(ByteOrder.nativeOrder());
+        }
     }
 
     /** Called at the start of {@code FeatureRenderDispatcher} frame preparation (render thread). */
     public void beginFrame() {
+        // Close an interrupted draw with its original frame id before polling the ring.
+        if (activeSlot != null) finishFrame();
         currentFrameId++;
         frameInstanceCount = 0;
         frameUploaded = false;
         frameDrewAny = false;
-        framePreparedTypes.clear();
+        if (!FencedInstanceRing.IDLE_POLL || !framePreparedTypes.isEmpty()) framePreparedTypes.clear();
         ring.poll(currentFrameId);
         gpuProfiler.pollReady();
-        if (activeSlot != null) {
-            // Defensive: previous frame did not call finishFrame() (e.g. exception).
-            ring.abandon(activeSlot);
-            activeSlot = null;
-        }
-        frameActive = runtimeActive && !disabledByError && !reloading;
+        var hw = dev.felle.optimizations.core.HardwareCapabilityProfile.current();
+        boolean hwAllowed = hw == null || hw.decision("gpu_instancing").tier() != dev.felle.optimizations.core.HardwareCapabilityProfile.FeatureTier.UNSUPPORTED_FALLBACK;
+        frameActive = runtimeActive && !disabledByError && !reloading && hwAllowed;
         framesAttempted++;
     }
 
@@ -241,34 +247,30 @@ public final class GpuInstancedItemRenderer implements AutoCloseable {
         if (!frameActive || submits == null || submits.isEmpty()) {
             if (disabledByError) recordFallback(FallbackReason.DISABLED);
             else if (reloading) recordFallback(FallbackReason.RELOADING);
-            return null;
+            return rejectGroup(submits);
         }
         if (!isSolidPhase) {
             recordFallback(FallbackReason.NOT_SOLID_PHASE);
-            groupsFallback++;
-            return null;
+            return rejectGroup(submits);
         }
         if (strictlyOrdered) {
             recordFallback(FallbackReason.STRICTLY_ORDERED);
-            groupsFallback++;
-            return null;
+            return rejectGroup(submits);
         }
         if (IrisCompat.instancingBlocked(lane)) {
             recordFallback(FallbackReason.IRIS_OR_ALTERNATE_PASS);
-            groupsFallback++;
-            return null;
+            return rejectGroup(submits);
         }
-        if (InstancedItemPipeline.compiledOrNull() == null) {
+        CompiledRenderPipeline cutout = InstancedItemPipeline.compiledOrNull();
+        if (cutout == null || cutout.isClosed()) {
             recordFallback(FallbackReason.PIPELINE_UNAVAILABLE);
-            groupsFallback++;
-            return null;
+            return rejectGroup(submits);
         }
 
-        int remainingBudget = MAX_INSTANCES_PER_FRAME - frameInstanceCount;
+        int remainingBudget = maxInstancesPerFrame - frameInstanceCount;
         if (remainingBudget <= 0) {
             recordFallback(FallbackReason.INSTANCE_CAPACITY);
-            groupsFallback++;
-            return null;
+            return rejectGroup(submits);
         }
 
         clearBuckets();
@@ -319,7 +321,7 @@ public final class GpuInstancedItemRenderer implements AutoCloseable {
                 clearBuckets();
                 recordFallback(FallbackReason.RING_BUSY);
                 groupsFallback++;
-                submitsFallback += submits.size();
+                submitsFallback += admittedCount;
                 return null;
             }
         }
@@ -384,7 +386,8 @@ public final class GpuInstancedItemRenderer implements AutoCloseable {
      */
     public PreparedBatch prepareOwnedBatch(List<OwnedInstance> instances) {
         if (!frameActive || instances == null || instances.isEmpty()) return null;
-        if (InstancedItemPipeline.compiledOrNull() == null) {
+        CompiledRenderPipeline cutout = InstancedItemPipeline.compiledOrNull();
+        if (cutout == null || cutout.isClosed()) {
             recordFallback(FallbackReason.PIPELINE_UNAVAILABLE);
             return null;
         }
@@ -447,7 +450,6 @@ public final class GpuInstancedItemRenderer implements AutoCloseable {
     /** Uploads all staged instances for this frame in one contiguous write (called in {@code finishPrepare}, outside RenderPass). */
     public boolean uploadFrame() {
         if (frameUploaded) return activeSlot != null;
-        frameUploaded = true;
         if (frameInstanceCount <= 0 || activeSlot == null) return false;
         long bytes = (long) frameInstanceCount * InstancedItemPipeline.INSTANCE_STRIDE;
         if (!ring.ensureSlotCapacity(activeSlot, bytes)) {
@@ -456,7 +458,15 @@ public final class GpuInstancedItemRenderer implements AutoCloseable {
             recordFallback(FallbackReason.INSTANCE_CAPACITY);
             return false;
         }
-        ring.upload(activeSlot, cpuStaging, bytes);
+        try {
+            ring.upload(activeSlot, cpuStaging, bytes);
+        } catch (RuntimeException | Error failure) {
+            disabledByError = true;
+            ring.abandon(activeSlot);
+            activeSlot = null;
+            throw failure;
+        }
+        frameUploaded = true;
         instanceBytesUploaded += bytes;
         framesUsed++;
         return true;
@@ -480,7 +490,10 @@ public final class GpuInstancedItemRenderer implements AutoCloseable {
         if (activeSlot == null) return false;
         CompiledRenderPipeline compiledCutout = InstancedItemPipeline.compiledOrNull();
         CompiledRenderPipeline compiledGlint = InstancedItemPipeline.compiledGlintOrNull();
-        if (compiledCutout == null) {
+        // Glint draws are appended after all plain draws. Check both before issuing any command.
+        if (compiledCutout == null || compiledCutout.isClosed()
+                || (batch.draws.getLast().glint && (compiledGlint == null || compiledGlint.isClosed()))) {
+            disabledByError = true;
             recordFallback(FallbackReason.PIPELINE_UNAVAILABLE);
             return false;
         }
@@ -497,7 +510,6 @@ public final class GpuInstancedItemRenderer implements AutoCloseable {
                 DrawChunk chunk = batch.draws.get(i);
                 if (chunk.mesh.retired) continue;
                 CompiledRenderPipeline needed = chunk.glint ? compiledGlint : compiledCutout;
-                if (needed == null) continue;
                 if (needed != activePipeline) {
                     pass.setPipeline(needed);
                     RenderSystem.bindDefaultUniforms(pass);
@@ -520,12 +532,13 @@ public final class GpuInstancedItemRenderer implements AutoCloseable {
                 long instanceSliceLen = (long) chunk.instanceCount * InstancedItemPipeline.INSTANCE_STRIDE;
                 pass.setVertexBuffer(0, chunk.mesh.vertexBuffer.slice());
                 pass.setVertexBuffer(1, instanceBuffer.slice(chunk.instanceOffsetBytes, instanceSliceLen));
+                // The driver can have consumed this slot even if the command throws.
+                frameDrewAny = true;
                 pass.drawIndexed(chunk.mesh.indexCount, chunk.instanceCount, 0, 0, 0);
                 instancedDrawCalls++;
             }
             pass.popDebugGroup();
             batch.executed = true;
-            frameDrewAny = true;
             return true;
         } catch (Throwable t) {
             disabledByError = true;
@@ -547,19 +560,21 @@ public final class GpuInstancedItemRenderer implements AutoCloseable {
             }
             activeSlot = null;
         }
-        framePreparedTypes.clear();
+        if (!FencedInstanceRing.IDLE_POLL || !framePreparedTypes.isEmpty()) framePreparedTypes.clear();
         frameActive = false;
     }
 
     private GpuItemMeshCache.MeshEntry classifyBuiltInSubmit(ItemFeatureRenderer.Submit submit,
                                                              GpuItemMeshCache.RejectReason[] rejectOut) {
+        rejectOut[0] = GpuItemMeshCache.RejectReason.NONE;
         if (submit.outlineColor() != 0) return null;
         ItemStackRenderState.FoilType foil = submit.foilType();
         boolean isGlint;
         if (foil == ItemStackRenderState.FoilType.NONE) {
             isGlint = false;
         } else if (foil == ItemStackRenderState.FoilType.STANDARD) {
-            if (InstancedItemPipeline.compiledGlintOrNull() == null) return null;
+            CompiledRenderPipeline glint = InstancedItemPipeline.compiledGlintOrNull();
+            if (glint == null || glint.isClosed()) return null;
             isGlint = true;
         } else {
             return null;
@@ -660,7 +675,7 @@ public final class GpuInstancedItemRenderer implements AutoCloseable {
 
     private void ensureStagingCapacity(int bytes) {
         if (cpuStaging.capacity() >= bytes) return;
-        int next = Math.min((int) MAX_BYTES_PER_SLOT, Math.max(bytes, cpuStaging.capacity() * 2));
+        int next = Math.min((int) ring.maxBytesPerSlot(), Math.max(bytes, cpuStaging.capacity() * 2));
         ByteBuffer bigger = ByteBuffer.allocateDirect(next).order(ByteOrder.nativeOrder());
         if (frameInstanceCount > 0) {
             int used = frameInstanceCount * InstancedItemPipeline.INSTANCE_STRIDE;
@@ -708,6 +723,14 @@ public final class GpuInstancedItemRenderer implements AutoCloseable {
         }
         glintBucketScratch.clear();
         glintBucketOrder.clear();
+    }
+
+    private GroupPlan rejectGroup(List<ItemFeatureRenderer.Submit> submits) {
+        if (submits != null && !submits.isEmpty()) {
+            groupsFallback++;
+            submitsFallback += submits.size();
+        }
+        return null;
     }
 
     private void recordFallback(FallbackReason reason) {

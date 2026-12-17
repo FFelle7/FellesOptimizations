@@ -9,6 +9,7 @@ import it.unimi.dsi.fastutil.longs.LongSet;
 import java.util.Arrays;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.LongFunction;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.world.level.chunk.DataLayer;
 
@@ -39,6 +40,7 @@ public final class CowLightSectionSnapshot {
     private static final LongAdder TOTAL_DIRTY_SECTIONS = new LongAdder();
     private static final LongAdder TOTAL_DIRTY_COLUMNS = new LongAdder();
     private static final LongAdder TOTAL_GROUPS_COPIED = new LongAdder();
+    private static final LongAdder TOTAL_RETAINED_COPIES = new LongAdder();
 
     private final ColumnEntry[][] root;
     private final ColumnEntry[] recentByThread = new ColumnEntry[RECENT_THREAD_SLOTS << RECENT_SLOT_SHIFT];
@@ -111,6 +113,179 @@ public final class CowLightSectionSnapshot {
         return TOTAL_GROUPS_COPIED.sum();
     }
 
+    public static void recordRetainedCopy() {
+        TOTAL_RETAINED_COPIES.increment();
+    }
+
+    public static long totalRetainedCopies() {
+        return TOTAL_RETAINED_COPIES.sum();
+    }
+
+    public int getTopSectionY(long colKey) {
+        ColumnEntry col = getColumn(colKey);
+        return (col != null && col.hasTopSection) ? col.topSectionY : currentLowestY;
+    }
+
+    public boolean hasTopSection(long colKey) {
+        ColumnEntry col = getColumn(colKey);
+        return col != null && col.hasTopSection;
+    }
+
+    public int topSectionCount() {
+        int count = 0;
+        for (ColumnEntry[] group : root) {
+            if (group == null) continue;
+            for (ColumnEntry head : group) {
+                for (ColumnEntry col = head; col != null; col = col.next) {
+                    if (col.hasTopSection) count++;
+                }
+            }
+        }
+        return count;
+    }
+
+    public Long2ObjectOpenHashMap<DataLayer> toLayerMap() {
+        Long2ObjectOpenHashMap<DataLayer> out = new Long2ObjectOpenHashMap<>(Math.max(16, sectionCount));
+        for (ColumnEntry[] group : root) {
+            if (group == null) continue;
+            for (ColumnEntry head : group) {
+                for (ColumnEntry col = head; col != null; col = col.next) {
+                    int cx = SectionPos.x(col.colKey);
+                    int cz = SectionPos.z(col.colKey);
+                    for (int i = 0; i < col.sections.length; i++) {
+                        DataLayer layer = col.sections[i];
+                        if (layer != null) {
+                            out.put(SectionPos.asLong(cx, col.minY + i, cz), layer);
+                        }
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    public Long2IntOpenHashMap toTopSectionsMap() {
+        Long2IntOpenHashMap out = new Long2IntOpenHashMap(Math.max(16, columnCount));
+        out.defaultReturnValue(currentLowestY);
+        for (ColumnEntry[] group : root) {
+            if (group == null) continue;
+            for (ColumnEntry head : group) {
+                for (ColumnEntry col = head; col != null; col = col.next) {
+                    if (col.hasTopSection) out.put(col.colKey, col.topSectionY);
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Zero-hot-path-cost read-only proxy for {@code DataLayerStorageMap.map} so third-party mods that read
+     * {@code visibleSectionData.map} or call {@code visibleSectionData.copy()} observe live COW snapshot data.
+     */
+    public static final class ReadOnlyLayerMap extends Long2ObjectOpenHashMap<DataLayer> {
+        private final CowDataLayerStorageMap host;
+
+        public ReadOnlyLayerMap(CowDataLayerStorageMap host) {
+            super(0);
+            this.host = host;
+        }
+
+        private CowLightSectionSnapshot snap() {
+            return host.fellesopt$getCowSnapshot();
+        }
+
+        @Override public DataLayer get(long k) {
+            CowLightSectionSnapshot s = snap();
+            return s != null ? s.getLayer(k) : null;
+        }
+
+        @Override public boolean containsKey(long k) {
+            CowLightSectionSnapshot s = snap();
+            return s != null && s.getLayer(k) != null;
+        }
+
+        @Override public int size() {
+            CowLightSectionSnapshot s = snap();
+            return s != null ? s.sectionCount() : 0;
+        }
+
+        @Override public boolean isEmpty() {
+            return size() == 0;
+        }
+
+        @Override public Long2ObjectOpenHashMap<DataLayer> clone() {
+            CowLightSectionSnapshot s = snap();
+            return s != null ? s.toLayerMap() : new Long2ObjectOpenHashMap<>();
+        }
+
+        @Override public FastEntrySet<DataLayer> long2ObjectEntrySet() {
+            return clone().long2ObjectEntrySet();
+        }
+
+        @Override public it.unimi.dsi.fastutil.longs.LongSet keySet() {
+            return clone().keySet();
+        }
+
+        @Override public it.unimi.dsi.fastutil.objects.ObjectCollection<DataLayer> values() {
+            return clone().values();
+        }
+    }
+
+    /** Zero-hot-path-cost read-only proxy for {@code SkyDataLayerStorageMap.topSections}. */
+    public static final class ReadOnlyTopSectionsMap extends Long2IntOpenHashMap {
+        private final CowDataLayerStorageMap host;
+
+        public ReadOnlyTopSectionsMap(CowDataLayerStorageMap host) {
+            super(0);
+            this.host = host;
+        }
+
+        private CowLightSectionSnapshot snap() {
+            return host.fellesopt$getCowSnapshot();
+        }
+
+        @Override public int defaultReturnValue() {
+            CowLightSectionSnapshot s = snap();
+            return s != null ? s.currentLowestY() : super.defaultReturnValue();
+        }
+
+        @Override public int get(long k) {
+            CowLightSectionSnapshot s = snap();
+            return s != null ? s.getTopSectionY(k) : super.defaultReturnValue();
+        }
+
+        @Override public boolean containsKey(long k) {
+            CowLightSectionSnapshot s = snap();
+            return s != null && s.hasTopSection(k);
+        }
+
+        @Override public int size() {
+            CowLightSectionSnapshot s = snap();
+            return s != null ? s.topSectionCount() : 0;
+        }
+
+        @Override public boolean isEmpty() {
+            return size() == 0;
+        }
+
+        @Override public Long2IntOpenHashMap clone() {
+            CowLightSectionSnapshot s = snap();
+            return s != null ? s.toTopSectionsMap() : new Long2IntOpenHashMap();
+        }
+
+        @Override public FastEntrySet long2IntEntrySet() {
+            return clone().long2IntEntrySet();
+        }
+
+        @Override public it.unimi.dsi.fastutil.longs.LongSet keySet() {
+            return clone().keySet();
+        }
+
+        @Override public it.unimi.dsi.fastutil.ints.IntCollection values() {
+            return clone().values();
+        }
+    }
+
     public ColumnEntry getColumn(long colKey) {
         int slot = ((int) Thread.currentThread().threadId() & (RECENT_THREAD_SLOTS - 1)) << RECENT_SLOT_SHIFT;
         ColumnEntry cached = recentByThread[slot];
@@ -135,6 +310,29 @@ public final class CowLightSectionSnapshot {
         long colKey = SectionPos.getZeroNode(sectionPos);
         ColumnEntry col = getColumn(colKey);
         return col != null ? col.getSection(SectionPos.y(sectionPos)) : null;
+    }
+
+    /** Visible (uncached) sky only. Missing sections inherit the bottom slice of the next layer above. */
+    public int getVisibleSkyLight(long blockPos) {
+        long section = SectionPos.blockToSection(blockPos);
+        ColumnEntry col = getColumn(SectionPos.getZeroNode(section));
+        int y = SectionPos.y(section);
+        if (col == null || !col.hasTopSection || col.topSectionY == currentLowestY || y >= col.topSectionY) {
+            return 15;
+        }
+        DataLayer layer = col.getSection(y);
+        int localY = SectionPos.sectionRelative(BlockPos.getY(blockPos));
+        if (layer == null) {
+            int limit = Math.min(col.topSectionY, col.minY + col.sections.length);
+            for (int above = Math.max(y + 1, col.minY); above < limit; above++) {
+                layer = col.getSection(above);
+                if (layer != null) break;
+            }
+            if (layer == null) return 15;
+            localY = 0;
+        }
+        return layer.get(SectionPos.sectionRelative(BlockPos.getX(blockPos)), localY,
+            SectionPos.sectionRelative(BlockPos.getZ(blockPos)));
     }
 
     /**
@@ -183,9 +381,13 @@ public final class CowLightSectionSnapshot {
      * Mutates only freshly allocated copy-on-write arrays before publishing the resulting immutable snapshot.
      */
     public static final class Updater {
-        private final Long2ObjectOpenHashMap<LongArrayList> dirtyByColumn = new Long2ObjectOpenHashMap<>(32);
+        private static final int MAX_RETAINED_COLUMNS = 4096;
+        private static final int MAX_RETAINED_LIST_CAPACITY = 128;
+        private Long2ObjectOpenHashMap<LongArrayList> dirtyByColumn = new Long2ObjectOpenHashMap<>(32);
         private final java.util.ArrayList<LongArrayList> freeLists = new java.util.ArrayList<>(32);
         private final boolean[] groupCopied = new boolean[ROOT_SIZE];
+        // One owner, one column at a time. Taller batches use temporary storage.
+        private final DataLayer[] layerScratch = new DataLayer[32];
 
         public CowLightSectionSnapshot apply(
             CowLightSectionSnapshot prev,
@@ -196,7 +398,29 @@ public final class CowLightSectionSnapshot {
             Long2IntOpenHashMap authoritativeTopSections,
             int newCurrentLowestY
         ) {
-            dirtyByColumn.clear();
+            try {
+                return buildSnapshot(prev, changedSections, dirtySections, dirtyTopColumns,
+                    authoritativeLayerLookup, authoritativeTopSections, newCurrentLowestY);
+            } finally {
+                // A failed lookup can leave many unprocessed columns. Never keep a spike's table
+                // or its remaining lists until the next publication, which may never arrive.
+                if (dirtyByColumn.size() > MAX_RETAINED_COLUMNS) {
+                    dirtyByColumn = new Long2ObjectOpenHashMap<>(32);
+                } else {
+                    dirtyByColumn.clear();
+                }
+            }
+        }
+
+        private CowLightSectionSnapshot buildSnapshot(
+            CowLightSectionSnapshot prev,
+            LongSet changedSections,
+            LongSet dirtySections,
+            LongSet dirtyTopColumns,
+            LongFunction<DataLayer> authoritativeLayerLookup,
+            Long2IntOpenHashMap authoritativeTopSections,
+            int newCurrentLowestY
+        ) {
             int dirtySectionOps = 0;
 
             if (changedSections != null && !changedSections.isEmpty()) {
@@ -234,6 +458,7 @@ public final class CowLightSectionSnapshot {
             int colDelta = 0;
             int secDelta = 0;
             int groupsCopiedCount = 0;
+            long possiblyEmptyGroups = 0;
             int dirtyCols = dirtyByColumn.size();
 
             var entryIt = dirtyByColumn.long2ObjectEntrySet().fastIterator();
@@ -251,10 +476,17 @@ public final class CowLightSectionSnapshot {
                 ColumnEntry oldCol = findInChain(bucketHead, colKey);
 
                 int oldNonNull = oldCol != null ? oldCol.nonNullCount() : 0;
-                ColumnEntry newCol = buildUpdatedColumn(
-                    colKey, oldCol, sectionList, authoritativeLayerLookup, authoritativeTopSections
-                );
-                recycleList(sectionList);
+                int dirtyCount = sectionList.size();
+                DataLayer[] layers = dirtyCount <= layerScratch.length ? layerScratch : new DataLayer[dirtyCount];
+                ColumnEntry newCol;
+                try {
+                    newCol = buildUpdatedColumn(colKey, oldCol, sectionList, layers,
+                        authoritativeLayerLookup, authoritativeTopSections);
+                } finally {
+                    // Never pin a generation after publication or a failed lookup.
+                    if (layers == layerScratch) Arrays.fill(layerScratch, 0, dirtyCount, null);
+                    recycleList(sectionList);
+                }
 
                 int newNonNull = newCol != null ? newCol.nonNullCount() : 0;
                 secDelta += (newNonNull - oldNonNull);
@@ -276,9 +508,16 @@ public final class CowLightSectionSnapshot {
 
                 ColumnEntry newHead = replaceInChain(bucketHead, colKey, newCol);
                 newRoot[i0][i1] = newHead;
+                if (newHead == null) possiblyEmptyGroups |= 1L << i0;
             }
 
-            dirtyByColumn.clear();
+            // Only check groups that lost a bucket, once per batch. A partial unload may
+            // retire every column in one group while the rest of the world remains live.
+            while (possiblyEmptyGroups != 0) {
+                int group = Long.numberOfTrailingZeros(possiblyEmptyGroups);
+                possiblyEmptyGroups &= possiblyEmptyGroups - 1;
+                if (isEmptyGroup(newRoot[group])) newRoot[group] = null;
+            }
             TOTAL_SWAPS.increment();
             TOTAL_DIRTY_SECTIONS.add(dirtySectionOps);
             TOTAL_DIRTY_COLUMNS.add(dirtyCols);
@@ -292,6 +531,11 @@ public final class CowLightSectionSnapshot {
                 columns,
                 Math.max(0, prev.sectionCount + secDelta)
             );
+        }
+
+        private static boolean isEmptyGroup(ColumnEntry[] group) {
+            for (ColumnEntry head : group) if (head != null) return false;
+            return true;
         }
 
         private void addDirtySection(long sectionPos) {
@@ -315,7 +559,7 @@ public final class CowLightSectionSnapshot {
         }
 
         private void recycleList(LongArrayList list) {
-            if (freeLists.size() < 64) {
+            if (freeLists.size() < 64 && list.elements().length <= MAX_RETAINED_LIST_CAPACITY) {
                 list.clear();
                 freeLists.add(list);
             }
@@ -349,6 +593,7 @@ public final class CowLightSectionSnapshot {
             long colKey,
             ColumnEntry oldCol,
             LongArrayList dirtySectionPositions,
+            DataLayer[] layers,
             LongFunction<DataLayer> authoritativeLayerLookup,
             Long2IntOpenHashMap authoritativeTopSections
         ) {
@@ -377,10 +622,13 @@ public final class CowLightSectionSnapshot {
                 maxY = oldCol.minY + oldCol.sections.length - 1;
             }
 
+            // Read each dirty section once. Only live layers can expand the span, so
+            // an outlying removal cannot force a large sparse allocation.
             int dirtyCount = dirtySectionPositions.size();
             for (int i = 0; i < dirtyCount; i++) {
                 long sp = dirtySectionPositions.getLong(i);
                 DataLayer layer = authoritativeLayerLookup.apply(sp);
+                layers[i] = layer;
                 if (layer != null) {
                     int sy = SectionPos.y(sp);
                     if (sy < minY) minY = sy;
@@ -404,7 +652,7 @@ public final class CowLightSectionSnapshot {
                 int sy = SectionPos.y(sp);
                 int idx = sy - minY;
                 if (idx >= 0 && idx < span) {
-                    nextSections[idx] = authoritativeLayerLookup.apply(sp);
+                    nextSections[idx] = layers[i];
                 }
             }
 

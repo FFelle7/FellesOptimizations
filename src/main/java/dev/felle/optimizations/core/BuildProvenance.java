@@ -58,7 +58,9 @@ public final class BuildProvenance {
             String foLoc = foPath != null ? foPath.toAbsolutePath().toString() : "unknown";
 
             Path fvPath = resolveModJar("fellesvisuals");
-            String fvSha = fvPath != null ? sha256(fvPath) : "absent";
+            // Fabric provider IDs in a combined build resolve to the very same archive.
+            // Reuse only a digest computed during this invocation, never a previous session.
+            String fvSha = fvPath == null ? "absent" : fvPath.equals(foPath) ? foSha : sha256(fvPath);
             String fvLoc = fvPath != null ? fvPath.toAbsolutePath().toString() : "absent";
 
             cachedFoSha = foSha;

@@ -74,6 +74,18 @@ final class VisibilityTransitionTests {
             check(!hidden(service, ConsumerKey.ENTITY, 0, 1101), "opening invalidates before worker runs");
             service.runPass(1150);
             check(service.sectionCount() == 0 && service.volumeUpdates.get() == 2, "opened");
+            check(service.submit(v -> v.setBlock(5, 64, 0, true)), "old edit");
+            check(service.submitColumn(24, 32768, (v, i) -> {
+                int sy = i - 4;
+                v.setSection(0, sy, 0, sy == -4 ? OcclusionVolume.ALL_SOLID : null);
+            }), "replacement column");
+            check(Visibility.submitBlockChange(service, level, level, columns, 5, -64, 0, true, false), "late opening");
+            check(Visibility.submitBlockChange(service, level, level, columns, 5, 319, 0, false, true), "late addition");
+            service.runPass(1200);
+            var volume = service.volumeForTests();
+            check(!volume.isSolid(5, 64, 0) && !volume.isSolid(5, -64, 0), "old edit or stale wall");
+            check(volume.isSolid(6, -64, 0) && volume.isSolid(5, 319, 0), "lost section or late edit");
+            check(service.volumeUpdates.get() == 29, "section accounting changed");
         });
         tests.test("rapid world replacement and ID reuse cannot resurrect old hides", () -> {
             var service = service();
@@ -93,8 +105,14 @@ final class VisibilityTransitionTests {
                 for (var key : ConsumerKey.values()) check(!hidden(service, key, 1, t + 52), "stale camera");
             }
         });
-        tests.test("in-flight snapshot reservations remain charged while worker is stalled", () -> stalled(true));
-        tests.test("in-flight operation count remains bounded while worker is stalled", () -> stalled(false));
+        tests.test("in-flight snapshot reservations remain charged while worker is stalled", () -> {
+            stalled(true, false);
+            stalled(true, true);
+        });
+        tests.test("in-flight operation count remains bounded while worker is stalled", () -> {
+            stalled(false, false);
+            stalled(false, true);
+        });
         tests.test("failed snapshot releases the detached batch without retrying", () -> {
             var service = service();
             AtomicInteger calls = new AtomicInteger();
@@ -110,6 +128,19 @@ final class VisibilityTransitionTests {
             service.clear();
             service.runPass(1050);
             check(calls.get() == 1, "failed mutation repeated");
+            check(service.submitColumn(24, 16 * 1024 * 1024, (v, i) -> {
+                calls.incrementAndGet();
+                if (i == 1) throw failure;
+            }), "reserve column");
+            try {
+                service.runPass(1100);
+                throw new AssertionError("missing column failure");
+            } catch (IllegalStateException observed) {
+                check(observed == failure, "column failure changed");
+            }
+            check(service.hasSnapshotCapacity(512, 32768) && service.hasSnapshotCapacity(4096, 0), "failed column still charged");
+            service.runPass(1150);
+            check(calls.get() == 3 && service.volumeUpdates.get() == 2, "column retry or incorrect partial count");
         });
         tests.test("overflow clears stale volume and an eligible replacement can recover", () -> {
             var service = service();
@@ -121,6 +152,12 @@ final class VisibilityTransitionTests {
             service.runPass(1050);
             check(service.volumeForTests().isSolid(5, 64, 0), "recovery");
             check(!service.hasSnapshotCapacity(-1, 0) && !service.hasSnapshotCapacity(1, -1), "negative capacity");
+            check(service.submitColumn(4080, 0, (v, i) -> { throw new AssertionError("discarded work ran"); }), "first column");
+            check(!service.hasSnapshotCapacity(24, 0), "counted a column as one section");
+            check(!service.submitColumn(24, 0, (v, i) -> { throw new AssertionError("partial column"); }), "partial admission");
+            check(!service.submitColumn(1, 1L << 32, (v, i) -> {}), "wrapped byte count");
+            service.runPass(1100);
+            check(service.sectionCount() == 0 && service.hasSnapshotCapacity(4096, 0), "overflow failed to release work");
         });
         tests.test("signed section keys never collide with an invalid cache entry", () -> {
             var volume = new OcclusionVolume();
@@ -132,20 +169,26 @@ final class VisibilityTransitionTests {
         });
     }
 
-    private static void stalled(boolean bytes) throws Exception {
+    private static void stalled(boolean bytes, boolean column) throws Exception {
         var service = service();
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         var tail = new AtomicInteger();
         int limit = bytes ? 512 : 4096;
         int cost = bytes ? 32768 : 0;
-        check(service.submit(v -> {
+        java.util.function.Consumer<OcclusionVolume> first = v -> {
             entered.countDown();
             try { check(release.await(5, TimeUnit.SECONDS), "owner timeout"); }
             catch (InterruptedException error) { throw new AssertionError(error); }
             v.setBlock(5, 64, 0, true);
-        }, cost), "first");
-        for (int i = 1; i < limit; i++) check(service.submit(v -> tail.incrementAndGet(), cost), "filling");
+        };
+        if (column) {
+            check(service.submitColumn(24, 24L * cost, (v, i) -> {
+                if (i == 0) first.accept(v);
+                else tail.incrementAndGet();
+            }), "first column");
+        } else check(service.submit(first, cost), "first");
+        for (int i = column ? 24 : 1; i < limit; i++) check(service.submit(v -> tail.incrementAndGet(), cost), "filling");
         var pass = new FutureTask<Void>(() -> { service.runPass(1000); return null; });
         Thread thread = new Thread(pass, "visibility-stall-fixture");
         thread.start();

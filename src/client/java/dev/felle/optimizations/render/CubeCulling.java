@@ -35,6 +35,39 @@ public final class CubeCulling {
 
     private CubeCulling() {}
 
+    // MixinExtras passes arguments as objects even when the mask permits every face.
+    // Only immutable boxes are shared. Each operation still receives its own argument array.
+    private static final class PackedArguments {
+        static final Integer[] LIGHT = new Integer[256];
+        static final Integer[] NORMAL = new Integer[16];
+        static final Integer[] HURT = new Integer[16];
+
+        static {
+            for (int i = 0; i < 16; i++) {
+                for (int sky = 0; sky < 16; sky++) {
+                    LIGHT[(i << 4) | sky] = (i << 4) | (sky << 20);
+                }
+                NORMAL[i] = i | (10 << 16);
+                HURT[i] = i | (3 << 16);
+            }
+        }
+    }
+
+    public static Integer boxedLight(int packed) {
+        int index = (packed & 0xf0) | ((packed >>> 20) & 15);
+        Integer candidate = PackedArguments.LIGHT[index];
+        // Smooth light and custom writers can use bits outside the ordinary two nibbles.
+        return candidate.intValue() == packed ? candidate : Integer.valueOf(packed);
+    }
+
+    public static Integer boxedOverlay(int packed) {
+        Integer[] row = (packed >>> 16) == 3 ? PackedArguments.HURT : PackedArguments.NORMAL;
+        Integer candidate = row[packed & 15];
+        return candidate.intValue() == packed ? candidate : Integer.valueOf(packed);
+    }
+
+    public static boolean cullingActive() { return ModelContext.cullBackFaces; }
+
     /** True when the cube draws nothing and can be skipped. */
     public static boolean skipEmpty(ModelPart.Cube cube) {
         if (!ModelContext.skipEmpty) return false;

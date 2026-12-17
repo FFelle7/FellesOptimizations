@@ -1,6 +1,9 @@
 package dev.felle.optimizations.render.gpu;
 
 import java.lang.reflect.Field;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.nio.ByteBuffer;
 import net.caffeinemc.mods.sodium.api.texture.SpriteUtil;
 import net.caffeinemc.mods.sodium.client.model.quad.BakedQuadView;
@@ -71,7 +74,24 @@ public final class SodiumGpuCompat {
         return x | (y << 8) | (z << 16);
     }
 
+    static boolean supportsItemNormals() {
+        return !PRESENT || SodiumBridge.NORMAL != null;
+    }
+
     private static final class SodiumBridge {
+        private static final MethodHandle NORMAL = resolveNormal();
+
+        private static MethodHandle resolveNormal() {
+            for (String name : new String[] {"sodium$getFaceNormal", "getFaceNormal"}) {
+                try {
+                    return MethodHandles.publicLookup().findVirtual(BakedQuadView.class, name, MethodType.methodType(int.class));
+                } catch (ReflectiveOperationException | LinkageError missing) {
+                    // Sodium 0.9.4 namespaced this method. Both known versions return a packed int.
+                }
+            }
+            return null;
+        }
+
         private static final Field CUBOID_FIELD = resolveCuboidField();
         private static final int[] PACKED_DIRECTION_NORMALS = {
             packNormal(Direction.DOWN.getUnitVec3f()),  // 0: FACE_NEG_Y
@@ -146,10 +166,13 @@ public final class SodiumGpuCompat {
         }
 
         static int faceNormal(BakedQuad quad) {
-            if ((Object) quad instanceof BakedQuadView view) {
-                return view.getFaceNormal();
+            try {
+                return (int) NORMAL.invokeExact((BakedQuadView) (Object) quad);
+            } catch (VirtualMachineError fatal) {
+                throw fatal;
+            } catch (Throwable unavailable) {
+                throw new UnsupportedOperationException("Sodium quad normal unavailable", unavailable);
             }
-            return packNormal(quad.direction().getUnitVec3f());
         }
 
         static void markActive(TextureAtlasSprite sprite) {

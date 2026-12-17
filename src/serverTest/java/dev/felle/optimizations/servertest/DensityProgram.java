@@ -35,6 +35,17 @@ import net.minecraft.world.level.levelgen.densityfunction.op.UnaryFunction;
 public final class DensityProgram implements DensitySampler {
     public static final boolean ENABLED = Boolean.getBoolean("fellesopt.testDensityCompiler");
     static final boolean AUDIT = Boolean.getBoolean("fellesopt.testDensityAudit");
+    static final boolean THROUGHPUT = Boolean.getBoolean("fellesopt.testDensityThroughput");
+
+    // Bound only around the fixture's synchronous work. Never change worker or server-wide flags.
+    static final class FillSample {
+        static final ScopedValue<FillSample> CURRENT = ScopedValue.newInstance();
+        final boolean compiled;
+        long intercepts, wrappers, calls, values, merged, passesAvoided;
+
+        FillSample(boolean compiled) { this.compiled = compiled; }
+    }
+
     static final LongAdder AUDIT_CALLS = new LongAdder(), AUDIT_VALUES = new LongAdder(), AUDIT_FAILURES = new LongAdder();
     private static final int LIMIT = 512;
     private static final AtomicInteger ATTEMPTS = new AtomicInteger();
@@ -115,6 +126,12 @@ public final class DensityProgram implements DensitySampler {
     }
 
     public static DensitySampler compile(DensitySampler root) {
+        if (THROUGHPUT && FillSample.CURRENT.isBound()) {
+            FillSample sample = FillSample.CURRENT.get();
+            sample.intercepts++;
+            // Return the unwrapped sampler before the baseline RandomState caches this node.
+            if (!sample.compiled) return root;
+        }
         if (Boot.safeMode() || FAILURES.sum() >= FAILURE_LIMIT || (saturated && !available())) return root;
         long start = System.nanoTime();
         try {
@@ -257,6 +274,8 @@ public final class DensityProgram implements DensitySampler {
     }
 
     @Override public void sampleVolume(SamplerContext ctx, DensityBuffer out, DensityVolume volume) {
+        FillSample sample = THROUGHPUT && FillSample.CURRENT.isBound() ? FillSample.CURRENT.get() : null;
+        if (sample != null) sample.wrappers++;
         if (!WorldgenOptimizations.isRuntimeEnabled() || out.size() != volume.size()
                 || (out.getClass() != DensityBuffer.class && out.getClass() != ScopedDensityBuffer.class)) {
             vanilla.sampleVolume(ctx, out, volume);
@@ -281,6 +300,12 @@ public final class DensityProgram implements DensitySampler {
         CALLS.increment();
         PASSES_SAVED.add(length - 1);
         VALUES.add(out.size());
+        if (sample != null) {
+            sample.calls++;
+            sample.values += out.size();
+            sample.passesAvoided += length - 1;
+            if (right != null) sample.merged++;
+        }
     }
 
     private void execute(MethodHandle run, DensityBuffer out, DensityBuffer scratch, DensityVolume volume) {

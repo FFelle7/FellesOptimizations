@@ -1,5 +1,6 @@
 package dev.felle.optimizations.mixin.server.cowlight;
 
+import dev.felle.optimizations.sim.CowLightStorageHost;
 import dev.felle.optimizations.sim.NoShrinkLongArrayFIFOQueue;
 import it.unimi.dsi.fastutil.longs.LongArrayFIFOQueue;
 import net.minecraft.world.level.chunk.LightChunkGetter;
@@ -25,6 +26,13 @@ public abstract class LightEngineQueueCowMixin<M extends DataLayerStorageMap<M>,
 
     @Inject(method = "<init>", at = @At("TAIL"))
     private void fellesopt$useNoShrinkLightQueues(LightChunkGetter chunkSource, S storage, CallbackInfo ci) {
+        if (!(storage instanceof CowLightStorageHost host) || host.fellesopt$getVisibleSnapshot() == null) return;
+        String owner = getClass().getName();
+        if (!"net.minecraft.world.level.lighting.BlockLightEngine".equals(owner)
+            && !"net.minecraft.world.level.lighting.SkyLightEngine".equals(owner)) return;
+        if (this.decreaseQueue == null || this.increaseQueue == null || this.decreaseQueue == this.increaseQueue
+            || this.decreaseQueue.getClass() != LongArrayFIFOQueue.class || this.increaseQueue.getClass() != LongArrayFIFOQueue.class
+            || !this.decreaseQueue.isEmpty() || !this.increaseQueue.isEmpty()) return;
         this.decreaseQueue = new NoShrinkLongArrayFIFOQueue();
         this.increaseQueue = new NoShrinkLongArrayFIFOQueue();
     }

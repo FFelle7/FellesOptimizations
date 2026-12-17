@@ -37,6 +37,9 @@ public final class FellesOptimizations implements ModInitializer {
         if (dev.felle.optimizations.core.ExperimentalFlags.directionalChunkSend() && !loader.isModLoaded("vmp")) {
             ServerTickEvents.START_LEVEL_TICK.register(dev.felle.optimizations.sim.chunksend.DirectionalChunkPublisher::publish);
         }
+        if (dev.felle.optimizations.core.AquiferRankCompatibility.permitted()) {
+            dev.felle.optimizations.sim.worldgen.AquiferRankScope.install();
+        }
         ServerTickEvents.END_SERVER_TICK.register(Pregen::onServerTick);
         ServerLifecycleEvents.SERVER_STARTING.register(SharedChunkSections::onServerStarting);
         ServerLifecycleEvents.SERVER_STARTING.register(SharedChunkLight::onServerStarting);

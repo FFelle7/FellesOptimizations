@@ -24,6 +24,8 @@ public abstract class FastEnchantmentHelperMixin {
     private static void fellesopt$fastRunIterationOnEquipment(
         LivingEntity entity, EnchantmentHelper.EnchantmentInSlotVisitor visitor, Operation<Void> original
     ) {
+        if (dev.felle.optimizations.core.WorkloadCounters.DETAIL)
+            dev.felle.optimizations.core.WorkloadCounters.ENCHANTMENT_ITERATIONS.increment();
         for (int i = 0; i < FELLESOPT_SLOTS.length; i++) {
             EquipmentSlot slot = FELLESOPT_SLOTS[i];
             ItemStack stack = entity.getItemBySlot(slot);

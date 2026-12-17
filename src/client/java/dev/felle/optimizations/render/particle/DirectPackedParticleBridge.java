@@ -97,8 +97,10 @@ public final class DirectPackedParticleBridge {
 
     private DirectPackedParticleBridge() {}
 
+    private static final boolean SKIP_EMPTY_CLEAR = Boolean.getBoolean("fellesopt.idlePoll");
+
     public static void clearFrame() {
-        PENDING.clear();
+        if (!SKIP_EMPTY_CLEAR || !PENDING.isEmpty()) PENDING.clear();
     }
 
     public static void register(QuadParticleRenderState state, PackedTownParticles town, PackedCombatParticles combat,

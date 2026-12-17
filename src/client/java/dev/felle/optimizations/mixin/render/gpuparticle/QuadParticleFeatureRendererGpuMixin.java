@@ -58,12 +58,14 @@ public abstract class QuadParticleFeatureRendererGpuMixin
             return;
         }
         if (!fellesopt$ownedFrame) {
+            // Vanilla checks isEmpty() before calling layers(), which otherwise drains the bridge.
+            GpuInstancedParticleRenderer.drainDirectPending(submits);
             fellesopt$gpuBatches.add(null);
             original.call(ctx, submits, strictlyOrdered);
             return;
         }
         GpuInstancedParticleRenderer.PreparedParticleBatch batch =
-            GpuInstancedParticleRenderer.instance().prepareGroup(ctx, submits);
+            GpuInstancedParticleRenderer.instance().prepareGroup(ctx, submits, strictlyOrdered);
         if (batch == null) {
             fellesopt$gpuBatches.add(null);
             original.call(ctx, submits, strictlyOrdered);

@@ -1,5 +1,7 @@
 package dev.felle.optimizations.sim;
 
+import it.unimi.dsi.fastutil.longs.LongSet;
+
 /**
  * Lock-free per-column lighting revision tracker attached to {@code LayerLightSectionStorage}.
  *
@@ -8,4 +10,7 @@ package dev.felle.optimizations.sim;
  */
 public interface RevisionedLightStorage {
     long fellesopt$columnRevision(long chunkPosLong);
+
+    /** Bumps revision stripes for sections/columns modified outside {@code changedSections} (e.g. removal-only COW swaps). */
+    default void fellesopt$bumpDirtyStripes(LongSet sections, LongSet zeroColumns) {}
 }

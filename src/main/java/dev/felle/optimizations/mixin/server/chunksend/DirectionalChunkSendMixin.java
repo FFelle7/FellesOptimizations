@@ -3,6 +3,7 @@ package dev.felle.optimizations.mixin.server.chunksend;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.llamalad7.mixinextras.sugar.Local;
+import dev.felle.optimizations.sim.chunksend.DirectionalChunkGenFocus;
 import dev.felle.optimizations.sim.chunksend.DirectionalChunkOrder;
 import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.LongSet;
@@ -57,12 +58,14 @@ public abstract class DirectionalChunkSendMixin {
         int px = playerPos.x();
         int pz = playerPos.z();
         float yawRad = player.getYRot() * (float) (Math.PI / 180.0);
-        float fx = -Mth.sin(yawRad);
-        float fz = Mth.cos(yawRad);
-
         if (!Float.isFinite(yawRad) || chunkMap != player.level().getChunkSource().chunkMap) {
             return original.call(self, chunkMap, playerPos);
         }
+        var motion = player.getKnownMovement();
+        var viewer = DirectionalChunkGenFocus.Viewer.fromLookAndMotion(
+            px, pz, -Mth.sin(yawRad), Mth.cos(yawRad), motion.x, motion.z);
+        float fx = viewer.fx();
+        float fz = viewer.fz();
         fellesopt$recentlySent.begin(chunkMap);
         List<LevelChunk> selected;
         if (this.memoryConnection || pendingCount <= maxChunks) {

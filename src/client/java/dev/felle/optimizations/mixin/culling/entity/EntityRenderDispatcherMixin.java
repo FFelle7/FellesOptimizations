@@ -3,6 +3,7 @@ package dev.felle.optimizations.mixin.culling.entity;
 import com.mojang.blaze3d.vertex.PoseStack;
 import dev.felle.optimizations.compat.IrisCompat;
 import dev.felle.optimizations.core.Features;
+import dev.felle.optimizations.culling.EntityCulling;
 import dev.felle.optimizations.culling.NameTagOnly;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.entity.EntityRenderDispatcher;
@@ -32,10 +33,8 @@ public abstract class EntityRenderDispatcherMixin {
             if (state.nameTag != null || state.scoreText != null) {
                 EntityRenderer<?, ? super EntityRenderState> renderer = this.getRenderer(state);
                 Vec3 offset = renderer.getRenderOffset(state);
-                poseStack.pushPose();
-                poseStack.translate(x + offset.x(), y + offset.y(), z + offset.z());
-                ((EntityRendererInvoker) renderer).fellesopt$submitNameDisplay(state, poseStack, collector, camera);
-                poseStack.popPose();
+                EntityCulling.submitNameOnly((EntityRendererInvoker) renderer, state, poseStack, collector, camera,
+                        x + offset.x(), y + offset.y(), z + offset.z());
             }
             ci.cancel();
         } catch (Throwable t) {

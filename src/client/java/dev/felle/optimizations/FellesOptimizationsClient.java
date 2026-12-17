@@ -53,8 +53,13 @@ public final class FellesOptimizationsClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         // Normally the mixin gate has already booted; this covers a launch where no mixin config was read.
+        dev.felle.optimizations.render.shader.StackGuard.prepare("render thread init");
         FabricLoader loader = FabricLoader.getInstance();
         Boot.init(loader.getConfigDir(), loader::isModLoaded);
+        if (!Boot.safeMode() && Boolean.parseBoolean(System.getProperty("fellesopt.shaderDiskCache", "true"))) {
+            dev.felle.optimizations.render.shader.ShaderTranslations.configureDiskCache(
+                loader.getGameDir().resolve("cache").resolve("fclient-shaders").resolve("v1"));
+        }
         LOG.info("FellesOptimizations loaded ({}, Sodium {})", LunarEnv.onLunar() ? "Lunar Client" : "Fabric",
             loader.isModLoaded("sodium") ? "present" : "absent");
 
@@ -95,11 +100,13 @@ public final class FellesOptimizationsClient implements ClientModInitializer {
         ClientLevelEvents.AFTER_CLIENT_LEVEL_CHANGE.register((client, level) -> {
             DistantAnimation.invalidate();
             MapColorMirror.clear();
+            dev.felle.optimizations.culling.EntityCulling.resetLevel();
+            dev.felle.optimizations.culling.EntityBudget.resetLevel();
             Visibility.trackLevel(level);
             ClientChunkTrace.reset();
             ChunkVisibilityLatency.reset();
-            GpuInstancedItemRenderer.instance().invalidateWorldOrResources();
-            GpuInstancedModelRenderer.instance().invalidateWorldOrResources();
+            if (ExperimentalFlags.gpuInstancedItems()) GpuInstancedItemRenderer.instance().invalidateWorldOrResources();
+            if (ExperimentalFlags.gpuInstancedModels()) GpuInstancedModelRenderer.instance().invalidateWorldOrResources();
         });
         ClientChunkEvents.CHUNK_LOAD.register((level, chunk) -> {
             Visibility.onChunkLoad(level, chunk);
@@ -113,6 +120,8 @@ public final class FellesOptimizationsClient implements ClientModInitializer {
         });
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
             GameplayRecorder.disconnected();
+            dev.felle.optimizations.culling.EntityCulling.resetLevel();
+            dev.felle.optimizations.culling.EntityBudget.resetLevel();
             Visibility.onDisconnect();
             clearRenderCaches();
         });
@@ -128,11 +137,14 @@ public final class FellesOptimizationsClient implements ClientModInitializer {
         });
         ServerLifecycleEvents.SERVER_STOPPED.register(server -> {
             ServerGovernor.onServerStopped();
+            dev.felle.optimizations.sim.worldgen.WorldgenOptimizations.bumpDensityPoolEpoch();
+            dev.felle.optimizations.sim.worldgen.ParallelWorldgenScheduler.clearAll();
         });
 
         // Back-face skipping on model cubes needs Sodium's cuboid writer.
         Features.MODEL_BACKFACE_CULLING.withCondition(() -> CompatCapabilities.sodiumCuboid().usable());
         ClientLifecycleEvents.CLIENT_STARTED.register(client -> {
+            dev.felle.optimizations.render.gpu.HardwareProbe.captureIfAbsent();
             // Texture, model and sprite caches are only valid for one set of resource packs.
             if (client.getResourceManager() instanceof ReloadableResourceManager reloadable) {
                 reloadable.registerReloadListener((ResourceManagerReloadListener) resources -> clearRenderCaches());
@@ -149,17 +161,19 @@ public final class FellesOptimizationsClient implements ClientModInitializer {
         });
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
             DistantAnimation.invalidate();
+            dev.felle.optimizations.render.shader.ShaderTranslations.clearAll();
             GameplayRecorder.shutdown();
             TextureOpacity.shutdown();
-            GpuInstancedItemRenderer.shutdown();
-            GpuInstancedModelRenderer.shutdown();
-            GpuInstancedParticleRenderer.shutdown();
+            if (ExperimentalFlags.gpuInstancedItems()) GpuInstancedItemRenderer.shutdown();
+            if (ExperimentalFlags.gpuInstancedModels()) GpuInstancedModelRenderer.shutdown();
+            if (ExperimentalFlags.gpuInstancedParticles()) GpuInstancedParticleRenderer.shutdown();
             Visibility.service().stop();
             StutterMonitor.logSummary();
         });
     }
 
     private static void clearRenderCaches() {
+        dev.felle.optimizations.render.shader.ShaderTranslations.clearAll();
         DistantAnimation.invalidate();
         TextureOpacity.clear();
         MapColorMirror.clear();

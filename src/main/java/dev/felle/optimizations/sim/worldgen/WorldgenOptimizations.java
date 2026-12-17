@@ -26,6 +26,12 @@ public final class WorldgenOptimizations {
     public static final LongAdder REENCODES = new LongAdder();
     public static final LongAdder REENCODE_BYTES = new LongAdder();
     public static final LongAdder REENCODE_FALLBACK = new LongAdder();
+    public static final boolean FOUR_BIT_REQUESTED = Boolean.getBoolean("fellesopt.fourBitWords");
+    public static final LongAdder FOUR_BIT_SECTIONS = new LongAdder();
+    public static final LongAdder FOUR_BIT_UNIFORM_WORDS = new LongAdder();
+    public static final LongAdder FOUR_BIT_ALIAS = new LongAdder();
+    public static final LongAdder FOUR_BIT_SPARSE = new LongAdder();
+    public static final LongAdder FOUR_BIT_UNAVAILABLE = new LongAdder();
     public static final LongAdder PALETTE_COUNTS_FAST = new LongAdder();
     public static final LongAdder PALETTE_COUNTS_FALLBACK = new LongAdder();
     public static final LongAdder MATERIAL_COMPILES = new LongAdder();
@@ -37,8 +43,17 @@ public final class WorldgenOptimizations {
     public static final LongAdder DO_FILL_SKY_AIR_BYPASS = new LongAdder();
 
     private static volatile boolean runtimeEnabled = true;
+    private static final java.util.concurrent.atomic.AtomicInteger DENSITY_POOL_EPOCH = new java.util.concurrent.atomic.AtomicInteger();
 
     private WorldgenOptimizations() {}
+
+    public static int densityPoolEpoch() {
+        return DENSITY_POOL_EPOCH.get();
+    }
+
+    public static void bumpDensityPoolEpoch() {
+        DENSITY_POOL_EPOCH.incrementAndGet();
+    }
 
     public static boolean isRuntimeEnabled() {
         return runtimeEnabled;
@@ -69,6 +84,9 @@ public final class WorldgenOptimizations {
             ORE_VEINS_SKIPPED.sum(), ORE_VEINS_ACTIVE.sum(),
             DO_FILL_CHUNKS.sum(), DO_FILL_SOLID_BYPASS.sum(), DO_FILL_SKY_AIR_BYPASS.sum())
             + " reencode=" + REENCODES.sum() + " scratchPayloadBytes=" + REENCODE_BYTES.sum()
-            + " reencodeFallback=" + REENCODE_FALLBACK.sum();
+            + " reencodeFallback=" + REENCODE_FALLBACK.sum()
+            + " fourBitWords(requested=" + FOUR_BIT_REQUESTED + " sections=" + FOUR_BIT_SECTIONS.sum()
+            + " uniformWords=" + FOUR_BIT_UNIFORM_WORDS.sum() + " alias=" + FOUR_BIT_ALIAS.sum()
+            + " sparse=" + FOUR_BIT_SPARSE.sum() + " unavailable=" + FOUR_BIT_UNAVAILABLE.sum() + ")";
     }
 }

@@ -10,6 +10,8 @@ public final class BulkPaletteWrite {
     public static final String AUDIT_PROPERTY = "fellesopt.bulkPaletteWrite.audit";
     private static final boolean AUDIT = Boolean.getBoolean(AUDIT_PROPERTY);
     private static final ThreadLocal<long[]> WRITES = AUDIT ? ThreadLocal.withInitial(() -> new long[1]) : null;
+    private static final java.util.concurrent.atomic.LongAdder TOTAL = new java.util.concurrent.atomic.LongAdder();
+    public static long auditedWrites() { return AUDIT ? TOTAL.sum() : -1L; }
     private static final int MIN_LONGS = 64;
 
     private BulkPaletteWrite() {}
@@ -28,7 +30,7 @@ public final class BulkPaletteWrite {
         // The exact heap buffer writes longs in big-endian order, the default for this view.
         ByteBuffer.wrap(buffer.array(), buffer.arrayOffset() + index, bytes).asLongBuffer().put(values);
         buffer.writerIndex(index + bytes);
-        if (AUDIT) WRITES.get()[0]++;
+        if (AUDIT) { WRITES.get()[0]++; TOTAL.increment(); }
         return true;
     }
 }

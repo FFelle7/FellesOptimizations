@@ -64,6 +64,23 @@ public abstract class LayerLightSectionStorageRevMixin implements RevisionedLigh
         return fellesopt$stripes.get(fellesopt$stripeForChunk(chunkPosLong));
     }
 
+    @Override
+    public void fellesopt$bumpDirtyStripes(LongSet sections, LongSet zeroColumns) {
+        IntOpenHashSet unique = new IntOpenHashSet(16);
+        if (sections != null && !sections.isEmpty()) {
+            LongIterator it = sections.iterator();
+            while (it.hasNext()) unique.add(fellesopt$stripeForSection(it.nextLong()));
+        }
+        if (zeroColumns != null && !zeroColumns.isEmpty()) {
+            LongIterator it = zeroColumns.iterator();
+            while (it.hasNext()) unique.add(fellesopt$stripeForSection(it.nextLong()));
+        }
+        var sIt = unique.iterator();
+        while (sIt.hasNext()) {
+            fellesopt$stripes.incrementAndGet(sIt.nextInt());
+        }
+    }
+
     @Inject(method = "queueSectionData", at = @At("HEAD"))
     private void fellesopt$beforeQueueSectionData(long sectionPos, DataLayer layer, CallbackInfo ci) {
         fellesopt$stripes.incrementAndGet(fellesopt$stripeForSection(sectionPos));

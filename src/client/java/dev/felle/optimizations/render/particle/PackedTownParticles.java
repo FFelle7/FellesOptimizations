@@ -3,7 +3,7 @@ package dev.felle.optimizations.render.particle;
 import dev.felle.optimizations.render.ParticleLightCache;
 import dev.felle.optimizations.render.gpu.GpuInstancedItemRenderer;
 import dev.felle.optimizations.render.gpu.InstancedParticlePipeline;
-import java.lang.reflect.Method;
+import dev.felle.optimizations.render.gpu.SodiumGpuCompat;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Locale;
@@ -41,18 +41,6 @@ public final class PackedTownParticles {
     private static final int BYTES_PER_SLOT = 15 * 8 + 2 * 4 + 4 + 8; // 15 doubles, 2 ints, 1 float, 1 ref (~140 B)
 
     private static final ThreadLocal<Integer> NON_ESCAPING_DEPTH = ThreadLocal.withInitial(() -> 0);
-
-    // Optional Sodium animated sprite tracker so GPU-animated sprites stay active identically to TextureSheetParticleMixin
-    private static final Method SODIUM_MARK_SPRITE_ACTIVE = resolveSodiumSpriteTracker();
-
-    private static Method resolveSodiumSpriteTracker() {
-        try {
-            Class<?> cls = Class.forName("net.caffeinemc.mods.sodium.api.texture.SpriteUtil");
-            return cls.getMethod("markSpriteActive", TextureAtlasSprite.class);
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
 
     public static void enterNonEscapingSpawn() {
         NON_ESCAPING_DEPTH.set(NON_ESCAPING_DEPTH.get() + 1);
@@ -288,16 +276,15 @@ public final class PackedTownParticles {
         int[] col = argb;
         float[] sz = quadSize;
         TextureAtlasSprite[] spr = sprites;
-        Method markSprite = SODIUM_MARK_SPRITE_ACTIVE;
 
         for (int i = 0; i < n; i++) {
             double px = lx[i], py = ly[i], pz = lz[i];
             if (!frustum.pointInFrustum(px, py, pz)) continue;
+            if (dev.felle.optimizations.culling.ParticleCulling.inFrame()
+                    && dev.felle.optimizations.culling.ParticleCulling.hidden(px, py, pz)) continue;
             TextureAtlasSprite sprite = spr[i];
             if (sprite == null) continue;
-            if (markSprite != null) {
-                try { markSprite.invoke(null, sprite); } catch (Throwable ignored) {}
-            }
+            SodiumGpuCompat.markSpriteActive(sprite);
             float rx = (float) (Mth.lerp(pt, lxo[i], px) - camX);
             float ry = (float) (Mth.lerp(pt, lyo[i], py) - camY);
             float rz = (float) (Mth.lerp(pt, lzo[i], pz) - camZ);
@@ -342,18 +329,17 @@ public final class PackedTownParticles {
         int[] col = argb;
         float[] sz = quadSize;
         TextureAtlasSprite[] spr = sprites;
-        Method markSprite = SODIUM_MARK_SPRITE_ACTIVE;
 
         int written = 0;
         int off = offsetBytes;
         for (int i = 0; i < n && written < maxWrite; i++) {
             double px = lx[i], py = ly[i], pz = lz[i];
             if (!frustum.pointInFrustum(px, py, pz)) continue;
+            if (dev.felle.optimizations.culling.ParticleCulling.inFrame()
+                    && dev.felle.optimizations.culling.ParticleCulling.hidden(px, py, pz)) continue;
             TextureAtlasSprite sprite = spr[i];
             if (sprite == null) continue;
-            if (markSprite != null) {
-                try { markSprite.invoke(null, sprite); } catch (Throwable ignored) {}
-            }
+            SodiumGpuCompat.markSpriteActive(sprite);
             float rx = (float) (Mth.lerp(pt, lxo[i], px) - camX);
             float ry = (float) (Mth.lerp(pt, lyo[i], py) - camY);
             float rz = (float) (Mth.lerp(pt, lzo[i], pz) - camZ);

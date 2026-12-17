@@ -9,6 +9,50 @@ public final class VisibilityConsumerTests {
     public static void main(String[] args) {
         TestSupport t = new TestSupport("VisibilityConsumers");
         VisibilityTransitionTests.register(t);
+        t.test("same-size target replacement waits for a complete new publication", () -> {
+            VisibilityService s = new VisibilityService(error -> { throw new AssertionError(error); });
+            s.setCamera(.5, 64.5, .5);
+            s.submit(v -> v.setBlock(5, 64, 0, true));
+            s.hidden(ConsumerKey.ENTITY, 0, 9.25, 64.25, .25, 9.75, 64.75, .75, 1000);
+            s.hidden(ConsumerKey.PARTICLE, 0, 9.25, 64.25, .25, 9.75, 64.75, .75, 1000);
+            s.endFrame(1000);
+            s.runPass(1000);
+            check(s.lastPassTargets() == 2, "original publication");
+            long now = 1001 + VisibilityService.EVICT_MILLIS;
+            s.hidden(ConsumerKey.ENTITY, 0, 9.25, 64.25, .25, 9.75, 64.75, .75, now);
+            s.hidden(ConsumerKey.BLOCK_ENTITY, 0, 9.25, 64.25, .25, 9.75, 64.75, .75, now);
+            s.runPass(now);
+            s.runPass(now + 50);
+            check(!s.hidden(ConsumerKey.BLOCK_ENTITY, 0, 9.25, 64.25, .25, 9.75, 64.75, .75, now + 50),
+                    "new member invisible to the worker before publication");
+            s.endFrame(now + 50);
+            s.runPass(now + 100);
+            s.runPass(now + 150);
+            check(s.lastPassTargets() == 2 && s.targetCount() == 2, "one evicted and one added");
+            check(s.hidden(ConsumerKey.BLOCK_ENTITY, 0, 9.25, 64.25, .25, 9.75, 64.75, .75, now + 150),
+                    "replacement reached the worker");
+            check(!s.hidden(ConsumerKey.PARTICLE, 0, 9.25, 64.25, .25, 9.75, 64.75, .75, now + 150),
+                    "returning particle starts fresh");
+        });
+        t.test("reuse requires exact eye, box, fresh epoch and unchanged volume", () -> {
+            VisibilityService s = new VisibilityService(error -> { throw new AssertionError(error); }, true);
+            s.setCamera(.5, 64.5, .5);
+            s.submit(v -> { for (int y=60; y<70; y++) for (int z=-3; z<=3; z++) v.setBlock(5,y,z,true); });
+            s.hidden(ConsumerKey.ENTITY, 1, 9,64,0,10,65,1,1000);
+            s.endFrame(1000);
+            s.runPass(1000);
+            s.runPass(1001);
+            check(s.exactReuses.get()==1 && s.hidden(ConsumerKey.ENTITY,1,9,64,0,10,65,1,1002), "confirmed wall");
+            s.setCamera(.5001, 64.5, .5);
+            s.runPass(1002);
+            s.hidden(ConsumerKey.ENTITY,1,9.25,64,0,10.25,65,1,1003);
+            s.runPass(1003);
+            s.runPass(1004+Hysteresis.STALE_MILLIS);
+            s.submit(v -> { for (int y=60; y<70; y++) for (int z=-3; z<=3; z++) v.setBlock(5,y,z,false); });
+            s.runPass(1005+Hysteresis.STALE_MILLIS);
+            check(!s.hidden(ConsumerKey.ENTITY,1,9.25,64,0,10.25,65,1,1006+Hysteresis.STALE_MILLIS), "wall removed");
+            check(s.rayTests.get()==5 && s.exactReuses.get()==1, "all changes recast");
+        });
         t.test("same identity in different consumers cannot share occlusion", () -> {
             VisibilityService s = new VisibilityService(error -> { throw new AssertionError(error); });
             s.setCamera(0.5, 64.5, 0.5);

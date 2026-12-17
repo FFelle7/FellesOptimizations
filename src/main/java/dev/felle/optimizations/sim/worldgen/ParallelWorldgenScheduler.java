@@ -68,11 +68,7 @@ public final class ParallelWorldgenScheduler {
         int override = Integer.getInteger("fellesopt.parallelWorldgenWorkers", 0);
         if (override > 0) return override;
         int cores = Runtime.getRuntime().availableProcessors();
-        if (dedicatedServer) {
-            return Math.max(2, cores - 2);
-        }
-        // Integrated singleplayer: leave half the cores for Render thread + Sodium meshing threads.
-        return Math.max(2, cores / 2);
+        return dev.felle.optimizations.core.HardwareCapabilityProfile.recommendedParallelWorldgenWorkers(cores, dedicatedServer);
     }
 
     public static synchronized ParallelWorldgenScheduler forOwner(Object owner, Executor pool, boolean dedicatedServer) {

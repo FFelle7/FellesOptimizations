@@ -1,7 +1,6 @@
 package dev.felle.optimizations.mixin.sim.hiddenticks;
 
-import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
-import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
 import dev.felle.optimizations.sim.HiddenEntityTicks;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.world.entity.Entity;
@@ -14,8 +13,8 @@ import org.spongepowered.asm.mixin.injection.At;
  */
 @Mixin(ClientLevel.class)
 public abstract class ClientLevelTickMixin {
-    @WrapOperation(method = "tickNonPassenger", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/Entity;tick()V"))
-    private void fellesopt$throttleHiddenTick(Entity entity, Operation<Void> original) {
-        if (!HiddenEntityTicks.skipTick(entity)) original.call(entity);
+    @WrapWithCondition(method = "tickNonPassenger", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/Entity;tick()V"))
+    private boolean fellesopt$throttleHiddenTick(Entity entity) {
+        return !HiddenEntityTicks.skipTick(entity);
     }
 }

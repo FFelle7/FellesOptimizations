@@ -2,13 +2,13 @@ package dev.felle.optimizations.visibility;
 
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ObjectIterator;
-import java.util.ArrayList;
 import java.util.ArrayDeque;
 import java.util.EnumMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Consumer;
+import java.util.function.ObjIntConsumer;
 
 /**
  * Answers "is this box hidden behind solid blocks?" for every culling consumer.
@@ -31,7 +31,7 @@ public final class VisibilityService {
     private final OcclusionVolume volume = new OcclusionVolume();
     private static final int MAX_PENDING = 4096, MAX_PENDING_BYTES = 16 * 1024 * 1024;
     private ArrayDeque<Consumer<OcclusionVolume>> volumeOps = new ArrayDeque<>();
-    private int queuedBytes;
+    private int queuedCount, queuedBytes;
     // The worker still owns a detached batch until all of its captured snapshots have been released.
     private int processingCount, processingBytes;
     private volatile long resetEpoch;
@@ -54,6 +54,9 @@ public final class VisibilityService {
 
     // Statistics (read by /fellesopt stats).
     public final AtomicLong passes = new AtomicLong();
+    public final AtomicLong exactReuses = new AtomicLong();
+    public final AtomicLong rayTests = new AtomicLong();
+    private final boolean reuse;
     public final AtomicLong boxesTested = new AtomicLong();
     public final AtomicLong volumeUpdates = new AtomicLong();
     private volatile long lastPassMicros;
@@ -61,6 +64,11 @@ public final class VisibilityService {
     private volatile int sectionCount;
 
     public VisibilityService(Consumer<Throwable> onFailure) {
+        this(onFailure, Boolean.getBoolean("fellesopt.reuseRays"));
+    }
+
+    VisibilityService(Consumer<Throwable> onFailure, boolean reuse) {
+        this.reuse = reuse;
         this.onFailure = onFailure;
         for (ConsumerKey consumer : ConsumerKey.values()) consumers.put(consumer, new Long2ObjectOpenHashMap<>());
     }
@@ -116,9 +124,15 @@ public final class VisibilityService {
             }
         }
         if (targetsChanged) {
-            ArrayList<Target> all = new ArrayList<>();
-            for (Long2ObjectOpenHashMap<Target> targets : consumers.values()) all.addAll(targets.values());
-            published = all.toArray(new Target[0]);
+            // Only the render thread changes membership. Fill one fresh array in the same
+            // consumer and map iteration order, leaving any in-flight worker snapshot intact.
+            Target[] next = new Target[targetCount()];
+            int index = 0;
+            for (Long2ObjectOpenHashMap<Target> targets : consumers.values()) {
+                if (targets.isEmpty()) continue;
+                for (Target target : targets.values()) next[index++] = target;
+            }
+            published = next;
             targetsChanged = false;
         }
     }
@@ -127,23 +141,56 @@ public final class VisibilityService {
     public boolean submit(Consumer<OcclusionVolume> op) { return submit(op, 0); }
 
     public boolean submit(Consumer<OcclusionVolume> op, int estimatedBytes) {
+        return enqueue(op, 1, estimatedBytes);
+    }
+
+    /** Publish one column in FIFO order. Limits are still charged per section, including uniform sections. */
+    boolean submitColumn(int sectionCount, long estimatedBytes, ObjIntConsumer<OcclusionVolume> applySection) {
+        return enqueue(new ColumnUpdate(sectionCount, applySection), sectionCount, estimatedBytes);
+    }
+
+    private boolean enqueue(Consumer<OcclusionVolume> op, int count, long estimatedBytes) {
         synchronized (volumeQueueLock) {
-            if (estimatedBytes < 0 || volumeOps.size() >= MAX_PENDING - processingCount
+            if (count <= 0 || count > MAX_PENDING - queuedCount - processingCount || estimatedBytes < 0
                     || estimatedBytes > MAX_PENDING_BYTES - queuedBytes - processingBytes) {
                 resetVolumeQueue();
                 return false;
             }
-            queuedRevision.incrementAndGet();
-            queuedBytes += estimatedBytes;
+            queuedRevision.addAndGet(count);
+            queuedCount += count;
+            queuedBytes += (int) estimatedBytes;
             volumeOps.add(op);
             return true;
+        }
+    }
+
+    private final class ColumnUpdate implements Consumer<OcclusionVolume> {
+        private final long epoch = resetEpoch;
+        private final int count;
+        private final ObjIntConsumer<OcclusionVolume> applySection;
+
+        ColumnUpdate(int count, ObjIntConsumer<OcclusionVolume> applySection) {
+            this.count = count;
+            this.applySection = applySection;
+        }
+
+        @Override public void accept(OcclusionVolume target) {
+            int done = 0;
+            try {
+                while (done < count && epoch == resetEpoch) {
+                    applySection.accept(target, done);
+                    done++;
+                }
+            } finally {
+                volumeUpdates.addAndGet(done);
+            }
         }
     }
 
     public boolean hasSnapshotCapacity(int sectionCount, int bytesPerSection) {
         synchronized (volumeQueueLock) {
             return sectionCount >= 0 && bytesPerSection >= 0
-                && sectionCount <= MAX_PENDING - volumeOps.size() - processingCount
+                && sectionCount <= MAX_PENDING - queuedCount - processingCount
                 && (long) sectionCount * bytesPerSection <= MAX_PENDING_BYTES - queuedBytes - processingBytes;
         }
     }
@@ -152,7 +199,7 @@ public final class VisibilityService {
         queuedRevision.incrementAndGet();
         resetEpoch++;
         volumeOps.clear();
-        queuedBytes = 0;
+        queuedCount = queuedBytes = 0;
         clearPending = true;
     }
 
@@ -243,10 +290,10 @@ public final class VisibilityService {
             clearPending = false;
             if (!volumeOps.isEmpty()) {
                 batch = volumeOps;
-                processingCount = batch.size();
+                processingCount = queuedCount;
                 processingBytes = queuedBytes;
                 volumeOps = new ArrayDeque<>();
-                queuedBytes = 0;
+                queuedCount = queuedBytes = 0;
             }
         }
         try {
@@ -256,8 +303,9 @@ public final class VisibilityService {
             }
             if (batch != null) {
                 while (!batch.isEmpty() && epoch == resetEpoch) {
-                    batch.removeFirst().accept(volume);
-                    volumeUpdates.incrementAndGet();
+                    Consumer<OcclusionVolume> op = batch.removeFirst();
+                    op.accept(volume);
+                    if (!(op instanceof ColumnUpdate)) volumeUpdates.incrementAndGet();
                 }
             }
         } finally {
@@ -272,18 +320,31 @@ public final class VisibilityService {
         CameraSample eye = camera;
         if (eye == null || revision != queuedRevision.get()) return;
         Target[] list = published;
+        int hits = 0, casts = 0;
         for (Target t : list) {
             Bounds bounds = t.bounds;
             if (bounds == null) continue;
-            boolean visible = Raycaster.boxVisible(volume, eye.x, eye.y, eye.z, bounds.x0, bounds.y0, bounds.z0,
-                bounds.x1, bounds.y1, bounds.z1);
             Result previous = t.result;
+            boolean visible;
+            // "Near" is solely a hysteresis condition. Reuse requires the exact immutable inputs.
+            if (reuse && previous != null && previous.camera == eye && previous.bounds == bounds
+                    && previous.revision == revision && nowMillis >= previous.at
+                    && nowMillis - previous.at <= Hysteresis.STALE_MILLIS) {
+                visible = previous.streak == 0;
+                hits++;
+            } else {
+                visible = Raycaster.boxVisible(volume, eye.x, eye.y, eye.z, bounds.x0, bounds.y0, bounds.z0,
+                    bounds.x1, bounds.y1, bounds.z1);
+                casts++;
+            }
             boolean consecutive = previous != null && previous.bounds == bounds && previous.revision == revision
                 && previous.camera.near(eye) && nowMillis - previous.at <= Hysteresis.STALE_MILLIS;
             int streak = visible ? 0 : consecutive ? Math.min(previous.streak + 1, Hysteresis.HIDE_AFTER) : 1;
             t.result = new Result(bounds, eye, revision, nowMillis, streak);
         }
         boxesTested.addAndGet(list.length);
+        if (hits != 0) exactReuses.addAndGet(hits);
+        if (casts != 0) rayTests.addAndGet(casts);
         passes.incrementAndGet();
         lastPassTargets = list.length;
         lastPassMicros = (System.nanoTime() - start) / 1000L;

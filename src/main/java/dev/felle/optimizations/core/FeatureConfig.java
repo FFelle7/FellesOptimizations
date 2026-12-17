@@ -35,6 +35,19 @@ public final class FeatureConfig {
     private String sourceDigest;
     private JsonObject document = new JsonObject();
 
+    /** A staged edit preserves unknown keys and the identity of the last successful read or save. */
+    FeatureConfig copyForEdit() {
+        FeatureConfig next = new FeatureConfig();
+        next.values.putAll(values);
+        next.settings.putAll(settings);
+        next.effects.putAll(effects);
+        next.experimental.putAll(experimental);
+        next.disabledParticles.addAll(disabledParticles);
+        next.sourceDigest = sourceDigest;
+        next.document = document.deepCopy();
+        return next;
+    }
+
     public static FeatureConfig load(Path file) { return load(file, true); }
 
     static FeatureConfig loadPreserving(Path file) { return load(file, false); }
@@ -166,7 +179,7 @@ public final class FeatureConfig {
                     ExperimentalFlags.BULK_PALETTE_WRITE, ExperimentalFlags.BULK_PALETTE_READ,
                     ExperimentalFlags.SMOOTH_AUTOSAVE, ExperimentalFlags.DIRECTIONAL_CHUNK_SEND,
                     ExperimentalFlags.TRACE_CHUNK_PIPELINE, ExperimentalFlags.COW_LIGHT_STORAGE,
-                    ExperimentalFlags.FAST_ENCHANTMENT_ITER)) {
+                    ExperimentalFlags.FAST_ENCHANTMENT_ITER, StorageCompatibility.CONFIG)) {
                 validateBoolean(root.getAsJsonObject("experimental"), flag);
             }
         }
@@ -193,6 +206,16 @@ public final class FeatureConfig {
             throw new IllegalArgumentException("Expected a switch for " + name);
     }
 
+    boolean storagePreference() { return Boolean.TRUE.equals(experimental.get(StorageCompatibility.CONFIG)); }
+
+    /** Persist only this reviewed switch. Leave unrelated and future experiments as supplied. */
+    void storagePreference(boolean enabled) {
+        JsonObject saved = section("experimental");
+        saved.addProperty(StorageCompatibility.CONFIG, enabled);
+        document.add("experimental", saved);
+        experimental.put(StorageCompatibility.CONFIG, enabled);
+    }
+
     public Map<String, Boolean> experimental() { return Map.copyOf(experimental); }
 
     public boolean effect(EffectSetting setting) { return effects.getOrDefault(setting.key, true); }
@@ -217,10 +240,12 @@ public final class FeatureConfig {
     }
 
     public static boolean losslessDefault(Feature feature) {
-        // A tier describes intent. New shortcuts need separate runtime and parity evidence.
+        // A tier describes intent. Only verified lossless shortcuts default on.
         return feature == Features.DIAGNOSTICS || feature == Features.VISIBILITY
             || feature == Features.PARTICLE_SETTINGS || feature == Features.MODEL_CONTEXT
-            || feature == Features.LOCATOR_BAR;
+            || feature == Features.LOCATOR_BAR
+            || feature == Features.CLIENT_PUSH_SKIP || feature == Features.SIGN_TEXT_CULLING
+            || feature == Features.HOLOGRAM_FAST_PATH || feature == Features.IDLE_FURNACE;
     }
 
     boolean hasLosslessMigration() {
@@ -255,8 +280,20 @@ public final class FeatureConfig {
         document.addProperty("lossless_config_v1", true);
     }
 
-    /** Restore only the switches that migration changed and that still match its output. */
+    /** Boot first verifies the backup identity or obtains explicit confirmation for a legacy restore. */
     FeatureConfig undoMigration(FeatureConfig original) {
+        if (legacyUnbound()) {
+            // Restore the legacy snapshot without letting it change the current startup storage preference.
+            FeatureConfig restored = original.copyForEdit();
+            Boolean preference = experimental.get(StorageCompatibility.CONFIG);
+            if (preference != null) {
+                restored.storagePreference(preference);
+            } else if (restored.experimental.remove(StorageCompatibility.CONFIG) != null) {
+                restored.document.getAsJsonObject("experimental").remove(StorageCompatibility.CONFIG);
+            }
+            return restored;
+        }
+        // For a verified snapshot, restore only switches still matching the migration's output.
         FeatureConfig result = parse(toJson(Features.ALL), false);
         for (Feature feature : Features.ALL) {
             if (!feature.internal && mentions(feature.id) && enabled(feature) == losslessDefault(feature))

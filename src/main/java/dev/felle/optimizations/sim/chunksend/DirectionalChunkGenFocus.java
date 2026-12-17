@@ -12,8 +12,40 @@ public final class DirectionalChunkGenFocus {
     public static final int MAX_VIEWERS = 8;
     /** Chunks within three of the viewer always come first, nearest first, as in vanilla. */
     private static final int NEAR_DIST_SQ = 9;
+    public static final java.util.concurrent.atomic.LongAdder INTRA_BUCKET_POPS = new java.util.concurrent.atomic.LongAdder();
+    public static final java.util.concurrent.atomic.LongAdder CROSS_BUCKET_POPS = new java.util.concurrent.atomic.LongAdder();
 
-    public record Viewer(int cx, int cz, float fx, float fz) {}
+    public record Viewer(int cx, int cz, float fx, float fz) {
+        /**
+         * Blends horizontal movement direction with look direction so strafing and fast flight prioritize terrain
+         * along the actual path of travel without losing forward camera responsiveness when stationary.
+         */
+        public static Viewer fromLookAndMotion(int cx, int cz, float lookX, float lookZ, double moveX, double moveZ) {
+            float fx = Float.isFinite(lookX) ? lookX : 0.0f;
+            float fz = Float.isFinite(lookZ) ? lookZ : 1.0f;
+            if (Double.isFinite(moveX) && Double.isFinite(moveZ)) {
+                double speedSq = moveX * moveX + moveZ * moveZ;
+                if (speedSq > 0.0025) { // > 0.05 blocks/tick horizontal movement
+                    double invSpeed = 1.0 / Math.sqrt(speedSq);
+                    float mx = (float) (moveX * invSpeed);
+                    float mz = (float) (moveZ * invSpeed);
+                    // Blend 60% travel direction + 40% look direction, renormalized.
+                    float bx = 0.60f * mx + 0.40f * fx;
+                    float bz = 0.60f * mz + 0.40f * fz;
+                    float normSq = bx * bx + bz * bz;
+                    if (normSq > 1e-4f) {
+                        float invNorm = 1.0f / (float) Math.sqrt(normSq);
+                        fx = bx * invNorm;
+                        fz = bz * invNorm;
+                    } else {
+                        fx = mx;
+                        fz = mz;
+                    }
+                }
+            }
+            return new Viewer(cx, cz, fx, fz);
+        }
+    }
 
     private final Viewer[] viewers;
     private final long updatedNs;

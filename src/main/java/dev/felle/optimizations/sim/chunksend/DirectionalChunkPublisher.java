@@ -22,7 +22,9 @@ public final class DirectionalChunkPublisher {
             for (var player : players) {
                 var pos = player.chunkPosition();
                 float yaw = player.getYRot() * (float) (Math.PI / 180.0);
-                viewers.add(new DirectionalChunkGenFocus.Viewer(pos.x(), pos.z(), -Mth.sin(yaw), Mth.cos(yaw)));
+                var motion = player.getKnownMovement();
+                viewers.add(DirectionalChunkGenFocus.Viewer.fromLookAndMotion(
+                    pos.x(), pos.z(), -Mth.sin(yaw), Mth.cos(yaw), motion.x, motion.z));
             }
             focus = DirectionalChunkGenFocus.capture(viewers, System.nanoTime());
         }

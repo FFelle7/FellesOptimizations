@@ -25,13 +25,15 @@ abstract class OpacityReloadMixin {
                                                        Executor owner, CompletableFuture<Unit> initial,
                                                        List<PackResources> packs, Operation<ReloadInstance> original) {
         TextureOpacity.beginReload();
-        GpuInstancedItemRenderer.instance().beginReload();
-        GpuInstancedModelRenderer.instance().beginReload();
+        boolean items = dev.felle.optimizations.core.ExperimentalFlags.gpuInstancedItems();
+        boolean models = dev.felle.optimizations.core.ExperimentalFlags.gpuInstancedModels();
+        if (items) GpuInstancedItemRenderer.instance().beginReload();
+        if (models) GpuInstancedModelRenderer.instance().beginReload();
         ReloadInstance reload = original.call(manager, background, owner, initial, packs);
         TextureOpacity.trackReloadCompletion(reload.done());
         reload.done().whenComplete((ignored, error) -> Minecraft.getInstance().execute(() -> {
-            GpuInstancedItemRenderer.instance().endReload();
-            GpuInstancedModelRenderer.instance().endReload();
+            if (items) GpuInstancedItemRenderer.instance().endReload();
+            if (models) GpuInstancedModelRenderer.instance().endReload();
         }));
         return reload;
     }

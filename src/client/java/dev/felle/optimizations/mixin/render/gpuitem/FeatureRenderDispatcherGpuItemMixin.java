@@ -40,6 +40,13 @@ abstract class FeatureRenderDispatcherGpuItemMixin {
         if (IrisCompat.instancingBlocked(lane)) {
             return;
         }
+        // The context was reset above. An empty pass still has a valid, empty phase classification.
+        if (GpuDispatcherScope.LAZY_GEAR && lane == GpuLane.MAIN
+                && (Object) this.preparedFrame instanceof dev.felle.optimizations.mixin.render.gpuitem.PreparedFeatureAccessor index
+                && GpuDispatcherScope.skipPhaseWalk(index.fellesopt$groupsByFeature(), ItemFeatureRenderer.TYPE, false)) {
+            GpuItemPhaseContext.markReady();
+            return;
+        }
         Map<FeatureRenderPhase<?>, List<?>> byPhase = ((PreparedFrameAccessor) (Object) this.preparedFrame).fellesopt$groupsByPhase();
         for (SubmitNodeCollection collection : storage.getSubmitsPerOrder().values()) {
             List<?> groups = byPhase.get(collection.solid);

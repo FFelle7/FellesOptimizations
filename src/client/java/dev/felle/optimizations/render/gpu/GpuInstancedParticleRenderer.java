@@ -18,7 +18,8 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import net.minecraft.client.Minecraft;
+import java.util.Objects;
+import java.util.function.Supplier;
 import net.minecraft.client.particle.SingleQuadParticle;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.feature.FeatureFrameContext;
@@ -32,9 +33,9 @@ import org.slf4j.LoggerFactory;
 /**
  * GPU-expanded instanced billboard particle renderer (P2).
  *
- * <p>Replaces CPU quaternion corner expansion (4 × 28 B = 112 B/particle) with one 56-byte per-instance record copied
+ * <p>Replaces CPU quaternion corner expansion (4 Ãƒâ€” 28 B = 112 B/particle) with one 56-byte per-instance record copied
  * directly from {@link QuadParticleRenderState}'s primitive storage arrays and expanded on the GPU using a static
- * 4-corner unit quad (64 B) and 6-index buffer (12 B). Bounded to 3 × 2 MiB fenced ring slots (up to 37,449
+ * 4-corner unit quad (64 B) and 6-index buffer (12 B). Bounded to 3 Ãƒâ€” 2 MiB fenced ring slots (up to 37,449
  * particles/frame) with fail-closed fallback on OIT, Iris shaders, custom pipelines or ring pressure.
  */
 public final class GpuInstancedParticleRenderer implements AutoCloseable {
@@ -82,7 +83,8 @@ public final class GpuInstancedParticleRenderer implements AutoCloseable {
         return INSTANCE;
     }
 
-    private final FencedInstanceRing ring = new FencedInstanceRing("fellesopt-part-inst", RING_SLOTS, MAX_BYTES_PER_SLOT);
+    private final FencedInstanceRing ring;
+    private final int maxParticlesPerFrame;
     private final GpuTimestampProfiler gpuProfiler = new GpuTimestampProfiler();
 
     private GpuBuffer staticQuadVbo;
@@ -109,13 +111,24 @@ public final class GpuInstancedParticleRenderer implements AutoCloseable {
     private long instanceBytesUploaded;
     private long drawCalls;
 
-    private GpuInstancedParticleRenderer() {}
+    private GpuInstancedParticleRenderer() {
+        this(new FencedInstanceRing("fellesopt-part-inst",
+            dev.felle.optimizations.core.HardwareCapabilityProfile.recommendedRingSlotsForSystem(6),
+            dev.felle.optimizations.core.HardwareCapabilityProfile.recommendedMaxSlotBytesForSystem(MAX_BYTES_PER_SLOT)));
+    }
+
+    GpuInstancedParticleRenderer(FencedInstanceRing ring) {
+        this.ring = ring;
+        this.maxParticlesPerFrame = (int) (ring.maxBytesPerSlot() / InstancedParticlePipeline.INSTANCE_STRIDE);
+    }
 
     public void setRuntimeActive(boolean active) { this.runtimeActive = active; }
     public boolean isRuntimeActive() { return runtimeActive; }
     public boolean canAcceptDirectPacked() {
+        var hw = dev.felle.optimizations.core.HardwareCapabilityProfile.current();
+        boolean hwAllowed = hw == null || hw.decision("gpu_instancing").tier() != dev.felle.optimizations.core.HardwareCapabilityProfile.FeatureTier.UNSUPPORTED_FALLBACK;
         return dev.felle.optimizations.core.ExperimentalFlags.directPackedParticleBridge()
-            && runtimeActive && !disabledByError && !IrisCompat.alternateEntityPass();
+            && runtimeActive && !disabledByError && hwAllowed && !IrisCompat.alternateEntityPass();
     }
     public void setAllowTranslucent(boolean allow) { this.allowTranslucent = allow; }
     public void setGpuTimestampsEnabled(boolean enabled) { this.gpuTimestampsEnabled = enabled; }
@@ -123,26 +136,22 @@ public final class GpuInstancedParticleRenderer implements AutoCloseable {
     public FencedInstanceRing ring() { return ring; }
 
     public void beginFrame() {
+        // Close an interrupted draw with its original frame id before polling the ring.
+        // Extraction may already have registered packed particles for this new frame.
+        // Retire the interrupted slot without clearing those newly extracted states.
+        if (activeSlot != null) finishSlot();
         currentFrameId++;
         frameParticleCount = 0;
         frameUploaded = false;
         frameDrewAny = false;
         ring.poll(currentFrameId);
         gpuProfiler.pollReady();
-        if (activeSlot != null) {
-            ring.abandon(activeSlot);
-            activeSlot = null;
-        }
-        frameActive = runtimeActive && !disabledByError;
+        var hw = dev.felle.optimizations.core.HardwareCapabilityProfile.current();
+        boolean hwAllowed = hw == null || hw.decision("gpu_instancing").tier() != dev.felle.optimizations.core.HardwareCapabilityProfile.FeatureTier.UNSUPPORTED_FALLBACK;
+        frameActive = runtimeActive && !disabledByError && hwAllowed;
     }
 
-    /**
-     * Prepares a whole {@link QuadParticleFeatureRenderer} group for GPU billboard expansion.
-     *
-     * <p>Returns {@code null} if any layer in the group is unsupported (OIT translucent, custom pipeline, Iris active,
-     * over capacity, or ring busy), in which case vanilla runs untouched.
-     */
-    private static void drainDirectPending(List<QuadParticleFeatureRenderer.Submit> submits) {
+    public static void drainDirectPending(List<QuadParticleFeatureRenderer.Submit> submits) {
         if (submits == null) return;
         for (int i = 0; i < submits.size(); i++) {
             QuadParticleFeatureRenderer.Submit s = submits.get(i);
@@ -150,75 +159,84 @@ public final class GpuInstancedParticleRenderer implements AutoCloseable {
         }
     }
 
+    static boolean canBatch(List<QuadParticleFeatureRenderer.Submit> submits, boolean strictlyOrdered) {
+        if (strictlyOrdered || submits == null || submits.isEmpty()) return false;
+        boolean translucent = submits.getFirst().translucent();
+        for (int i = 1; i < submits.size(); i++) {
+            if (submits.get(i).translucent() != translucent) return false;
+        }
+        return true;
+    }
+
+    static boolean usable(CompiledRenderPipeline pipeline) {
+        return pipeline != null && !pipeline.isClosed();
+    }
+
+    private static CompiledRenderPipeline pipeline(boolean translucent) {
+        return translucent ? InstancedParticlePipeline.compiledTranslucentOrNull()
+                : InstancedParticlePipeline.compiledOpaqueOrNull();
+    }
+
     public PreparedParticleBatch prepareGroup(FeatureFrameContext ctx, List<QuadParticleFeatureRenderer.Submit> submits) {
+        return prepareGroup(ctx, submits, false);
+    }
+
+    /** A rejected group must return all pending packed particles to vanilla before its isEmpty() check. */
+    public PreparedParticleBatch prepareGroup(FeatureFrameContext ctx, List<QuadParticleFeatureRenderer.Submit> submits,
+                                               boolean strictlyOrdered) {
         if (!frameActive || submits == null || submits.isEmpty()) {
             drainDirectPending(submits);
             return null;
         }
-        if (IrisCompat.alternateEntityPass()) {
+        if (!canBatch(submits, strictlyOrdered) || IrisCompat.alternateEntityPass()) {
             drainDirectPending(submits);
             groupsFallback++;
             return null;
         }
         boolean groupTranslucent = submits.getFirst().translucent();
-        if (groupTranslucent) {
-            if (!allowTranslucent) {
-                drainDirectPending(submits);
-                groupsFallback++;
-                return null;
-            }
-            // When improved transparency (OIT) is enabled, translucent particles execute across OIT stages.
-            if (Minecraft.getInstance().options.improvedTransparency().get()) {
-                drainDirectPending(submits);
-                groupsFallback++;
-                return null;
-            }
-            if (InstancedParticlePipeline.compiledTranslucentOrNull() == null) {
-                drainDirectPending(submits);
-                groupsFallback++;
-                return null;
-            }
-        } else {
-            if (InstancedParticlePipeline.compiledOpaqueOrNull() == null) {
-                drainDirectPending(submits);
-                groupsFallback++;
-                return null;
-            }
+        if ((groupTranslucent && (!allowTranslucent || ctx.options().improvedTransparency))
+                || !usable(pipeline(groupTranslucent))) {
+            drainDirectPending(submits);
+            groupsFallback++;
+            return null;
         }
 
-        // First pass: validate every active layer in the group and count total particles (vanilla + direct packed).
+        // Vanilla appends each submit's packed particles before the next submit's ordinary particles.
+        // For multiple submits let their owning states establish that order before grouping by layer.
+        if (submits.size() > 1) drainDirectPending(submits);
+        SingleQuadParticle.Layer directLayer = groupTranslucent
+            ? SingleQuadParticle.Layer.TRANSLUCENT
+            : SingleQuadParticle.Layer.OPAQUE;
+        DirectPackedParticleBridge.PendingSource direct = submits.size() == 1
+                ? DirectPackedParticleBridge.get(submits.getFirst().particles()) : null;
+        int directMaxParticles = direct == null ? 0 : direct.maxCountFor(groupTranslucent);
+
+        // 26.3 draws a default-sized IdentityHashMap in entry order, including keys for empty layers.
+        // Preserve the same insertion sequence, including identity collisions.
         IdentityHashMap<SingleQuadParticle.Layer, List<QuadParticleStorageAccessor>> byLayer = new IdentityHashMap<>();
-        List<SingleQuadParticle.Layer> layerOrder = new ArrayList<>(4);
-        List<DirectPackedParticleBridge.PendingSource> directSources = null;
         int groupParticles = 0;
-        int directMaxParticles = 0;
 
         for (int i = 0; i < submits.size(); i++) {
             QuadParticleFeatureRenderer.Submit submit = submits.get(i);
             QuadParticleRenderState state = submit.particles();
-            DirectPackedParticleBridge.PendingSource direct = DirectPackedParticleBridge.get(state);
-            if (direct != null) {
-                int maxDirect = direct.maxCountFor(submit.translucent());
-                if (maxDirect > 0) {
-                    if (directSources == null) directSources = new ArrayList<>(2);
-                    directSources.add(direct);
-                    directMaxParticles += maxDirect;
-                }
-            }
-            if (state.isEmpty()) continue;
+            if (state.isEmpty() && directMaxParticles == 0) continue;
             Map<SingleQuadParticle.Layer, ?> storageMap = ((QuadParticleRenderStateAccessor) state).fellesopt$particles();
             for (var entry : storageMap.entrySet()) {
                 SingleQuadParticle.Layer layer = entry.getKey();
                 if (layer.translucent() != submit.translucent()) continue;
                 QuadParticleStorageAccessor storage = (QuadParticleStorageAccessor) entry.getValue();
                 int count = storage.fellesopt$currentParticleIndex();
-                if (count <= 0) continue;
+                if (count == 0) {
+                    if (!byLayer.containsKey(layer)) byLayer.put(layer, null);
+                    continue;
+                }
 
                 // Require exact vanilla particle pipeline match.
                 var expectedPipeline = layer.translucent()
                     ? RenderPipelines.TRANSLUCENT_PARTICLE
                     : RenderPipelines.OPAQUE_PARTICLE;
-                if (layer.pipeline() != expectedPipeline) {
+                if (layer.pipeline() != expectedPipeline || count < 0
+                        || count > maxParticlesPerFrame - frameParticleCount - groupParticles - directMaxParticles) {
                     drainDirectPending(submits);
                     groupsFallback++;
                     return null;
@@ -227,10 +245,16 @@ public final class GpuInstancedParticleRenderer implements AutoCloseable {
                 if (list == null) {
                     list = new ArrayList<>(2);
                     byLayer.put(layer, list);
-                    layerOrder.add(layer);
                 }
                 list.add(storage);
                 groupParticles += count;
+            }
+            if (directMaxParticles > 0 && !byLayer.isEmpty() && !byLayer.containsKey(directLayer)) {
+                // Inserting a new layer can change the state's HashMap iteration order.
+                // Equal layer records with different identities are also ambiguous.
+                drainDirectPending(submits);
+                groupsFallback++;
+                return null;
             }
         }
 
@@ -238,7 +262,7 @@ public final class GpuInstancedParticleRenderer implements AutoCloseable {
         if (maxTotal == 0) {
             return null;
         }
-        if (frameParticleCount + maxTotal > MAX_PARTICLES_PER_FRAME) {
+        if (directMaxParticles < 0 || directMaxParticles > maxParticlesPerFrame - frameParticleCount - groupParticles) {
             drainDirectPending(submits);
             groupsFallback++;
             return null;
@@ -246,6 +270,13 @@ public final class GpuInstancedParticleRenderer implements AutoCloseable {
 
         // Preflight: ensure static unit quad and reserve ring slot BEFORE skipping vanilla.
         ensureStaticQuad();
+        if (staticQuadVbo == null || staticQuadIbo == null || staticQuadVbo.isClosed() || staticQuadIbo.isClosed()) {
+            disabledByError = true;
+            frameActive = false;
+            drainDirectPending(submits);
+            groupsFallback++;
+            return null;
+        }
         if (activeSlot == null) {
             activeSlot = ring.reserveFreeSlot(currentFrameId);
             if (activeSlot == null) {
@@ -258,19 +289,13 @@ public final class GpuInstancedParticleRenderer implements AutoCloseable {
         int neededBytes = (frameParticleCount + maxTotal) * InstancedParticlePipeline.INSTANCE_STRIDE;
         ensureStagingCapacity(neededBytes);
 
-        SingleQuadParticle.Layer directLayer = groupTranslucent
-            ? SingleQuadParticle.Layer.TRANSLUCENT
-            : SingleQuadParticle.Layer.OPAQUE;
-        if (directSources != null && !byLayer.containsKey(directLayer)) {
-            layerOrder.add(directLayer);
-        }
+        if (directMaxParticles > 0 && byLayer.isEmpty()) byLayer.put(directLayer, null);
 
-        List<LayerDraw> draws = new ArrayList<>(layerOrder.size());
+        List<LayerDraw> draws = new ArrayList<>(byLayer.size());
         int cursorBytes = frameParticleCount * InstancedParticlePipeline.INSTANCE_STRIDE;
         int actualGroupParticles = 0;
 
-        for (int l = 0; l < layerOrder.size(); l++) {
-            SingleQuadParticle.Layer layer = layerOrder.get(l);
+        for (SingleQuadParticle.Layer layer : byLayer.keySet()) {
             List<QuadParticleStorageAccessor> storages = byLayer.get(layer);
             int layerStartBytes = cursorBytes;
             int layerCount = 0;
@@ -284,17 +309,11 @@ public final class GpuInstancedParticleRenderer implements AutoCloseable {
                     layerCount += count;
                 }
             }
-            if (directSources != null && layer == directLayer) {
-                int remBudget = MAX_PARTICLES_PER_FRAME - frameParticleCount - actualGroupParticles - layerCount;
-                for (int d = 0; d < directSources.size() && remBudget > 0; d++) {
-                    int streamed = directSources.get(d).streamToGpu(cpuStaging, cursorBytes, remBudget, groupTranslucent);
-                    if (streamed > 0) {
-                        cursorBytes += streamed * InstancedParticlePipeline.INSTANCE_STRIDE;
-                        layerCount += streamed;
-                        remBudget -= streamed;
-                        DirectPackedParticleBridge.recordDirectStream(streamed);
-                    }
-                }
+            if (directMaxParticles > 0 && layer == directLayer) {
+                int streamed = direct.streamToGpu(cpuStaging, cursorBytes, directMaxParticles, groupTranslucent);
+                cursorBytes += streamed * InstancedParticlePipeline.INSTANCE_STRIDE;
+                layerCount += streamed;
+                DirectPackedParticleBridge.recordDirectStream(streamed);
             }
             if (layerCount > 0) {
                 AbstractTexture texture = ctx.textureManager().getTexture(layer.textureAtlasLocation());
@@ -345,15 +364,21 @@ public final class GpuInstancedParticleRenderer implements AutoCloseable {
 
     public boolean uploadFrame() {
         if (frameUploaded) return activeSlot != null;
-        frameUploaded = true;
         if (frameParticleCount <= 0 || activeSlot == null) return false;
         long bytes = (long) frameParticleCount * InstancedParticlePipeline.INSTANCE_STRIDE;
-        if (!ring.ensureSlotCapacity(activeSlot, bytes)) {
+        try {
+            if (!ring.ensureSlotCapacity(activeSlot, bytes)) {
+                throw new IllegalStateException("Prepared particles lost their reserved instance slot");
+            }
+            ring.upload(activeSlot, cpuStaging, bytes);
+        } catch (RuntimeException | Error failure) {
+            // No draw was attempted. Preserve the engine failure, including fatal storage errors.
+            disabledByError = true;
             ring.abandon(activeSlot);
             activeSlot = null;
-            return false;
+            throw failure;
         }
-        ring.upload(activeSlot, cpuStaging, bytes);
+        frameUploaded = true;
         instanceBytesUploaded += bytes;
         framesUsed++;
         return true;
@@ -364,11 +389,21 @@ public final class GpuInstancedParticleRenderer implements AutoCloseable {
                                 OitStage oitStage, RenderPass pass) {
         if (batch == null || batch.draws.isEmpty() || oitStage != null) return false;
         if (batch.frameId != currentFrameId || !frameUploaded || activeSlot == null) return false;
-        if (staticQuadVbo == null || staticQuadIbo == null) return false;
+        // The entire group was checked to use the same phase. Resolve the pipeline once
+        // before any draw so a missing pipeline can never count as a successful batch.
+        CompiledRenderPipeline compiled = pipeline(batch.draws.getFirst().translucent);
+        if (!usable(compiled) || staticQuadVbo == null || staticQuadVbo.isClosed()
+                || staticQuadIbo == null || staticQuadIbo.isClosed() || activeSlot.buffer().isClosed()) {
+            disabledByError = true;
+            LOG.error("Prepared particle resources became unavailable. Disabling instanced particles for this session.");
+            return false;
+        }
 
         boolean timed = gpuTimestampsEnabled && gpuProfiler.beginSpan(pass, currentFrameId);
+        boolean pushed = false;
         try {
             pass.pushDebugGroup(() -> "FellesOpt GPU Instanced Particles");
+            pushed = true;
             RenderSystem.bindDefaultUniforms(pass);
             pass.setUniform("DynamicTransforms", dynamicTransforms);
             pass.setUniform("Sampler2", ctx.lightmap(),
@@ -379,22 +414,24 @@ public final class GpuInstancedParticleRenderer implements AutoCloseable {
             GpuBuffer instanceBuf = activeSlot.buffer();
             for (int i = 0; i < batch.draws.size(); i++) {
                 LayerDraw draw = batch.draws.get(i);
-                CompiledRenderPipeline compiled = draw.translucent
-                    ? InstancedParticlePipeline.compiledTranslucentOrNull()
-                    : InstancedParticlePipeline.compiledOpaqueOrNull();
-                if (compiled == null) continue;
                 pass.setPipeline(compiled);
                 pass.setUniform("Sampler0", draw.texture.getTextureView(), draw.texture.getSampler());
                 long sliceLen = (long) draw.particleCount * InstancedParticlePipeline.INSTANCE_STRIDE;
                 pass.setVertexBuffer(1, instanceBuf.slice(draw.instanceOffsetBytes, sliceLen));
+                // The driver can have consumed this slot even if the command throws.
+                frameDrewAny = true;
                 pass.drawIndexed(6, draw.particleCount, 0, 0, 0);
                 drawCalls++;
             }
+            pushed = false;
             pass.popDebugGroup();
-            frameDrewAny = true;
             return true;
         } catch (Throwable t) {
             disabledByError = true;
+            if (pushed) {
+                try { pass.popDebugGroup(); }
+                catch (Throwable cleanup) { if (cleanup != t) t.addSuppressed(cleanup); }
+            }
             LOG.error("FellesOptimizations GPU instanced particles failed; disabling for this session", t);
             return false;
         } finally {
@@ -402,18 +439,23 @@ public final class GpuInstancedParticleRenderer implements AutoCloseable {
         }
     }
 
-    public void finishFrame() {
+    private void finishSlot() {
         if (activeSlot != null) {
             if (frameDrewAny) ring.commitAndFence(activeSlot, currentFrameId);
             else ring.abandon(activeSlot);
             activeSlot = null;
         }
+    }
+
+    public void finishFrame() {
+        finishSlot();
         DirectPackedParticleBridge.clearFrame();
         frameActive = false;
     }
 
     private void ensureStaticQuad() {
-        if (staticQuadVbo != null && staticQuadIbo != null) return;
+        // A partially closed pair cannot be replaced while its ownership is uncertain.
+        if (staticQuadVbo != null || staticQuadIbo != null) return;
         // Exact vanilla QuadParticleRenderState.renderRotatedQuad corner & UV order:
         // v0: ( 1, -1) -> (u1, v1)
         // v1: ( 1,  1) -> (u1, v0)
@@ -433,15 +475,27 @@ public final class GpuInstancedParticleRenderer implements AutoCloseable {
         ibuf.flip();
 
         GpuDevice device = RenderSystem.getDevice();
-        staticQuadVbo = device.createBuffer(() -> "fellesopt-part-quad-vbo",
-            GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_COPY_DST, vbuf);
-        staticQuadIbo = device.createBuffer(() -> "fellesopt-part-quad-ibo",
-            GpuBuffer.USAGE_INDEX | GpuBuffer.USAGE_COPY_DST, ibuf);
+        GpuBuffer vertices = Objects.requireNonNull(device.createBuffer(() -> "fellesopt-part-quad-vbo",
+            GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_COPY_DST, vbuf), "Missing particle vertices");
+        staticQuadIbo = completeQuad(vertices, () -> device.createBuffer(() -> "fellesopt-part-quad-ibo",
+            GpuBuffer.USAGE_INDEX | GpuBuffer.USAGE_COPY_DST, ibuf));
+        staticQuadVbo = vertices;
+    }
+
+    static GpuBuffer completeQuad(GpuBuffer vertices, Supplier<GpuBuffer> uploadIndices) {
+        try {
+            return Objects.requireNonNull(uploadIndices.get(), "Missing particle indices");
+        } catch (RuntimeException | Error failure) {
+            // The first half of the unit quad has never been submitted or published.
+            try { if (!vertices.isClosed()) vertices.close(); }
+            catch (RuntimeException | Error cleanup) { if (cleanup != failure) failure.addSuppressed(cleanup); }
+            throw failure;
+        }
     }
 
     private void ensureStagingCapacity(int bytes) {
         if (cpuStaging.capacity() >= bytes) return;
-        int next = Math.min((int) MAX_BYTES_PER_SLOT, Math.max(bytes, cpuStaging.capacity() * 2));
+        int next = Math.min((int) ring.maxBytesPerSlot(), Math.max(bytes, cpuStaging.capacity() * 2));
         ByteBuffer bigger = ByteBuffer.allocateDirect(next).order(ByteOrder.nativeOrder());
         if (frameParticleCount > 0) {
             bigger.put(0, cpuStaging, 0, frameParticleCount * InstancedParticlePipeline.INSTANCE_STRIDE);
@@ -472,6 +526,7 @@ public final class GpuInstancedParticleRenderer implements AutoCloseable {
     public long particlesExpandedOnGpu() { return particlesExpandedOnGpu; }
     public long expandedBytesAvoided() { return expandedBytesAvoided; }
     public long instanceBytesUploaded() { return instanceBytesUploaded; }
+    public boolean disabledByError() { return disabledByError; }
     public long drawCalls() { return drawCalls; }
 
     @Override

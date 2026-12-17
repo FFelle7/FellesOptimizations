@@ -29,6 +29,8 @@ public final class BlockEntityCulling {
         "net.minecraft.client.renderer.blockentity.DecoratedPotRenderer",
         "net.minecraft.client.renderer.blockentity.EnchantTableRenderer"
     );
+    // Owned by the render thread. A frame admitted with no geometry is distinct from a skipped frame.
+    public static long attemptedFrames, admittedFrames, inhibitedFrames, alternatePasses;
     private static boolean inFrame;
     private static double camX, camY, camZ;
     private static long frameMillis;
@@ -48,11 +50,12 @@ public final class BlockEntityCulling {
         inFrame = false;
         if (!Features.BLOCK_ENTITY_CULLING.active()) return;
         try {
-            if (IrisCompat.alternateEntityPass()) return;
+            attemptedFrames++;
+            if (IrisCompat.alternateEntityPass()) { alternatePasses++; return; }
             tested = culled = kept = 0;
             culledPositions.clear();
             testedPositions.clear();
-            if (FakeHaxCompat.cullingInhibited()) return;
+            if (FakeHaxCompat.cullingInhibited()) { inhibitedFrames++; return; }
             var level = Minecraft.getInstance().level;
             if (level == null || camera == null) return;
             Visibility.trackLevel(level);
@@ -62,6 +65,7 @@ public final class BlockEntityCulling {
             frameMillis = System.nanoTime() / 1_000_000L;
             Visibility.service().setCamera(camX, camY, camZ);
             inFrame = !level.getBlockState(BlockPos.containing(position)).isSolidRender();
+            if (inFrame) admittedFrames++;
         } catch (Throwable t) {
             Features.BLOCK_ENTITY_CULLING.fail("beginFrame", t);
         }

@@ -87,7 +87,7 @@ public final class Feature {
 
     /** Called by the gate when it lets a mixin through for {@code target}. */
     void expect(String target, String mixin) {
-        expected.add(target + "|" + mixin);
+        if (expected.add(target + "|" + mixin)) refresh();
     }
 
     /** Called by the gate from {@code postApply}. */
@@ -142,13 +142,19 @@ public final class Feature {
 
     public boolean runtimeEnabled() { return runtimeEnabled; }
 
+    /** Check whether a saved opt-in can work here, even when the runtime switch itself is off. */
+    public boolean canEnable() {
+        if (!booted || safeModeBlocked || conflictMod != null || failure != null) return false;
+        for (Feature r : requires) if (!r.active()) return false;
+        return allMixinsApplied() && extraCondition.getAsBoolean();
+    }
+
     /** Switches the feature on or off now. Returns false when it cannot be switched (conflict, failure, restart needed). */
     public boolean setRuntimeEnabled(boolean on) {
         if (on && !gateOpen()) return false;
         if (!runtimeSwitchable && on != configEnabled) return false;
         runtimeEnabled = on;
         refresh();
-        for (Feature f : Features.ALL) if (f.requires.contains(this)) f.refresh();
         return true;
     }
 
@@ -158,7 +164,6 @@ public final class Feature {
         failure = where + ": " + error;
         LOG.error("FellesOptimizations feature '{}' failed in {} and is now off for this session", id, where, error);
         refresh();
-        for (Feature f : Features.ALL) if (f.requires.contains(this)) f.refresh();
     }
 
     public String failure() { return failure; }
@@ -178,6 +183,8 @@ public final class Feature {
         boolean changed = now != active;
         active = now;
         if (changed) {
+            // The dependency graph is acyclic. Propagate pending targets as well as toggles and failures.
+            for (Feature dependent : Features.ALL) if (dependent.requires.contains(this)) dependent.refresh();
             List<Runnable> copy;
             synchronized (this) { copy = new ArrayList<>(listeners); }
             for (Runnable r : copy) {

@@ -50,5 +50,15 @@ public final class CrashGuard {
 
     public String previousStartedAt() { return previousStartedAt; }
 
+    /** Optional startup experiments must be protected by this exact launch. */
+    public boolean ownsStartupMarker() {
+        if (previousLaunchFailed || markerIdentity == null) return false;
+        try {
+            return SettingsFiles.matches(marker, markerIdentity);
+        } catch (IOException | RuntimeException unavailable) {
+            return false;
+        }
+    }
+
     public Path marker() { return marker; }
 }

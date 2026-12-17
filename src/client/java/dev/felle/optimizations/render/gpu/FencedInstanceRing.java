@@ -11,6 +11,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Bounded, fence-synchronized dynamic vertex buffer ring for per-instance uploads.
@@ -69,6 +70,8 @@ public final class FencedInstanceRing implements AutoCloseable {
         GpuFence inFlightFence;
         long fenceCreatedFrame;
         boolean inUse;
+        // A draw may already have reached the device even if fence creation failed.
+        boolean needsFence;
         final List<AutoCloseable> pinnedUntilComplete = new ArrayList<>();
 
         Slot(int index) {
@@ -110,6 +113,12 @@ public final class FencedInstanceRing implements AutoCloseable {
     private final ArrayDeque<RetiredResource> retired = new ArrayDeque<>();
     private final List<Runnable> onFenceCompleteCallbacks = new ArrayList<>();
 
+    public static final boolean IDLE_POLL = Boolean.parseBoolean(System.getProperty("fellesopt.idlePoll", "true"));
+    // Render-thread owned. Zero fence age does not imply completion on the submission frame.
+    private boolean slotScanRequired;
+    private long idlePolls;
+    public long idlePolls() { return idlePolls; }
+    public long maxBytesPerSlot() { return maxBytesPerSlot; }
     private int cursor;
     private long activeBufferBytes;
     private long retiredBytes;
@@ -138,6 +147,15 @@ public final class FencedInstanceRing implements AutoCloseable {
 
     /** Polls all in-flight fences with zero timeout and releases completed retired buffers. */
     public void poll(long currentFrame) {
+        if (IDLE_POLL && !slotScanRequired && retired.isEmpty() && onFenceCompleteCallbacks.isEmpty()) {
+            idlePolls++;
+            return;
+        }
+        pollPending(currentFrame);
+    }
+
+    private void pollPending(long currentFrame) {
+        boolean stillInFlight = false;
         long maxAge = 0L;
         for (Slot slot : slots) {
             if (slot.inFlightFence != null) {
@@ -146,20 +164,23 @@ public final class FencedInstanceRing implements AutoCloseable {
                     slot.inFlightFence = null;
                     slot.pinnedUntilComplete.clear();
                 } else {
+                    stillInFlight = true;
                     maxAge = Math.max(maxAge, Math.max(0L, currentFrame - slot.fenceCreatedFrame));
                 }
             }
         }
-        Iterator<RetiredResource> it = retired.iterator();
-        while (it.hasNext()) {
-            RetiredResource res = it.next();
-            if (res.fence == null || ops.isSignaled(res.fence)) {
-                if (res.fence != null) ops.closeFence(res.fence);
-                if (res.buffer != null) ops.closeBuffer(res.buffer);
-                retiredBytes -= res.bytes;
-                it.remove();
-            } else {
-                maxAge = Math.max(maxAge, Math.max(0L, currentFrame - res.createdFrame));
+        // Publish only after a successful slot scan, before a completion callback can submit again.
+        if (IDLE_POLL) slotScanRequired = stillInFlight;
+        if (!retired.isEmpty()) {
+            Iterator<RetiredResource> it = retired.iterator();
+            while (it.hasNext()) {
+                RetiredResource res = it.next();
+                if (res.fence == null || ops.isSignaled(res.fence)) {
+                    releaseRetired(res);
+                    it.remove();
+                } else {
+                    maxAge = Math.max(maxAge, Math.max(0L, currentFrame - res.createdFrame));
+                }
             }
         }
         oldestFenceAgeFrames = maxAge;
@@ -189,19 +210,15 @@ public final class FencedInstanceRing implements AutoCloseable {
 
     /** Ensures a previously reserved slot has at least {@code minBytes} GPU buffer capacity. */
     public boolean ensureSlotCapacity(Slot slot, long minBytes) {
-        if (slot == null || minBytes <= 0 || minBytes > maxBytesPerSlot) {
+        if (slot == null || !slot.inUse || slot.needsFence || minBytes <= 0 || minBytes > maxBytesPerSlot) {
             if (minBytes > maxBytesPerSlot) oversizedRejects++;
             return false;
         }
         if (slot.buffer == null || slot.capacityBytes < minBytes) {
             long nextCap = Math.min(maxBytesPerSlot, Math.max(minBytes, Math.max(16_384L, slot.capacityBytes * 2L)));
-            if (slot.buffer != null) {
-                activeBufferBytes -= slot.capacityBytes;
-                ops.closeBuffer(slot.buffer);
-                slot.buffer = null;
-                slot.capacityBytes = 0L;
-            }
-            slot.buffer = ops.allocate(labelPrefix + "-slot-" + slot.index, nextCap);
+            if (slot.buffer != null) releaseSlotBuffer(slot);
+            slot.buffer = Objects.requireNonNull(ops.allocate(labelPrefix + "-slot-" + slot.index, nextCap),
+                    "Missing instance buffer");
             slot.capacityBytes = nextCap;
             activeBufferBytes += nextCap;
             peakCombinedBytes = Math.max(peakCombinedBytes, totalReservedBytes());
@@ -221,12 +238,19 @@ public final class FencedInstanceRing implements AutoCloseable {
         }
         Slot slot = reserveFreeSlot(currentFrame);
         if (slot == null) return null;
-        ensureSlotCapacity(slot, minBytes);
-        return slot;
+        try {
+            if (ensureSlotCapacity(slot, minBytes)) return slot;
+            abandon(slot);
+            return null;
+        } catch (RuntimeException | Error failure) {
+            abandon(slot);
+            throw failure;
+        }
     }
 
     public void upload(Slot slot, ByteBuffer data, long byteLength) {
         if (byteLength <= 0) return;
+        if (!slot.inUse || slot.needsFence) throw new IllegalStateException("Instance slot cannot be written");
         ByteBuffer view = data.slice(0, (int) byteLength);
         ops.write(slot.buffer.slice(0L, byteLength), view);
     }
@@ -234,14 +258,19 @@ public final class FencedInstanceRing implements AutoCloseable {
     /** Marks a slot submitted and attaches a completion fence (must be called outside any RenderPass). */
     public void commitAndFence(Slot slot, long currentFrame) {
         if (slot == null) return;
+        if (!slot.inUse) throw new IllegalStateException("Instance slot not reserved");
+        slot.needsFence = true;
+        slot.inFlightFence = Objects.requireNonNull(ops.createFence(), "Missing instance fence");
+        slot.needsFence = false;
         slot.inUse = false;
-        slot.inFlightFence = ops.createFence();
+        if (IDLE_POLL) slotScanRequired = true;
         slot.fenceCreatedFrame = currentFrame;
     }
 
     /** Releases a slot that was acquired but never drawn (no fence required). */
     public void abandon(Slot slot) {
         if (slot == null) return;
+        if (slot.needsFence || slot.inFlightFence != null) throw new IllegalStateException("Cannot abandon submitted slot");
         slot.inUse = false;
         slot.pinnedUntilComplete.clear();
     }
@@ -249,10 +278,57 @@ public final class FencedInstanceRing implements AutoCloseable {
     /** Retires an external GPU buffer behind a fence (e.g., on cache eviction or generation invalidation). */
     public void retireBuffer(GpuBuffer buffer, long bytes, long currentFrame) {
         if (buffer == null) return;
-        GpuFence fence = ops.createFence();
+        GpuFence fence = Objects.requireNonNull(ops.createFence(), "Missing retirement fence");
         retired.addLast(new RetiredResource(buffer, bytes, fence, currentFrame));
         retiredBytes += bytes;
         peakCombinedBytes = Math.max(peakCombinedBytes, totalReservedBytes());
+    }
+
+    /** Publish the new index buffer only after the previous buffer has a retirement fence. */
+    GpuBuffer replaceIndexBuffer(GpuBuffer previous, long previousBytes, GpuBuffer replacement,
+                                 long expectedBytes, long currentFrame) {
+        Objects.requireNonNull(replacement, "Missing index buffer");
+        if (replacement == previous) throw new IllegalStateException("Aliased index buffer");
+        try {
+            if (replacement.isClosed() || replacement.size() != expectedBytes) {
+                throw new IllegalStateException("Invalid index buffer");
+            }
+            if (previous != null) retireBuffer(previous, previousBytes, currentFrame);
+            return replacement;
+        } catch (RuntimeException | Error failure) {
+            // No draw can reference this unpublished buffer. Leave the previous handle live.
+            try {
+                if (!replacement.isClosed()) replacement.close();
+            } catch (RuntimeException | Error cleanup) {
+                if (cleanup != failure) failure.addSuppressed(cleanup);
+            }
+            throw failure;
+        }
+    }
+
+    private void releaseSlotBuffer(Slot slot) {
+        boolean released = false;
+        try {
+            ops.closeBuffer(slot.buffer);
+            released = true;
+        } finally {
+            // Some backends throw after the handle has already been closed.
+            if (released || slot.buffer.isClosed()) {
+                activeBufferBytes -= slot.capacityBytes;
+                slot.buffer = null;
+                slot.capacityBytes = 0L;
+            }
+        }
+    }
+
+    private void releaseRetired(RetiredResource res) {
+        if (res.fence != null) {
+            ops.closeFence(res.fence);
+            // If buffer cleanup fails, the next poll must not touch the closed fence.
+            res.fence = null;
+        }
+        if (!res.buffer.isClosed()) ops.closeBuffer(res.buffer);
+        retiredBytes -= res.bytes;
     }
 
     public long activeBufferBytes() {
@@ -302,20 +378,16 @@ public final class FencedInstanceRing implements AutoCloseable {
                 ops.closeFence(slot.inFlightFence);
                 slot.inFlightFence = null;
             }
-            if (slot.buffer != null) {
-                ops.closeBuffer(slot.buffer);
-                slot.buffer = null;
-            }
-            slot.capacityBytes = 0L;
+            if (slot.buffer != null) releaseSlotBuffer(slot);
             slot.inUse = false;
+            slot.needsFence = false;
             slot.pinnedUntilComplete.clear();
         }
-        activeBufferBytes = 0L;
         while (!retired.isEmpty()) {
-            RetiredResource res = retired.removeFirst();
-            if (res.fence != null) ops.closeFence(res.fence);
-            if (res.buffer != null) ops.closeBuffer(res.buffer);
+            releaseRetired(retired.getFirst());
+            retired.removeFirst();
         }
-        retiredBytes = 0L;
+        // Force one full poll on reuse after close to refresh any pre-close age.
+        if (IDLE_POLL) slotScanRequired = true;
     }
 }

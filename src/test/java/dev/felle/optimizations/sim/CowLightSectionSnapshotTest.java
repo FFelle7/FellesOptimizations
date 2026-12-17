@@ -20,6 +20,44 @@ public final class CowLightSectionSnapshotTest {
     public static void main(String[] args) {
         TestSupport t = new TestSupport("CowLightSectionSnapshot");
 
+        t.test("only complete lighting owners may substitute publication", () -> {
+            String game = "net.minecraft.world.level.lighting.";
+            String mixin = "dev.felle.optimizations.mixin.server.cowlight.";
+            String block = game + "BlockLightSectionStorage";
+            String sky = game + "SkyLightSectionStorage";
+            String blockData = block + "$BlockDataLayerStorageMap";
+            String skyData = sky + "$SkyDataLayerStorageMap";
+            String[] keys = {
+                mixin + "LayerLightSectionStorageCowMixin@" + game + "LayerLightSectionStorage",
+                mixin + "DataLayerStorageMapCowMixin@" + game + "DataLayerStorageMap",
+                mixin + "LightEngineQueueCowMixin@" + game + "LightEngine",
+                mixin + "SkyLightSectionStorageCowMixin@" + sky,
+                mixin + "SkyDataLayerStorageMapAccessor@" + skyData
+            };
+            var decisions = new java.util.HashMap<String, String>();
+            for (int mask = 0; mask < 32; mask++) {
+                decisions.clear();
+                for (int i = 0; i < keys.length; i++) {
+                    if ((mask & (1 << i)) != 0) decisions.put(keys[i], "applied");
+                }
+                check(CowLightStorageHost.supports(false, block, blockData, decisions) == ((mask & 7) == 7),
+                        "block-only owner " + mask);
+                check(CowLightStorageHost.supports(true, sky, skyData, decisions) == (mask == 31),
+                        "sky owner " + mask);
+            }
+            for (String key : keys) {
+                for (String status : new String[]{"pending", "gated"}) {
+                    decisions.put(key, status);
+                    decisions.put(key + "Other", "applied");
+                    check(!CowLightStorageHost.supports(true, sky, skyData, decisions), status + " " + key);
+                }
+                decisions.put(key, "applied");
+            }
+            check(!CowLightStorageHost.supports(false, sky, skyData, decisions), "wrong light type");
+            check(!CowLightStorageHost.supports(true, sky + "Other", skyData, decisions), "foreign storage");
+            check(!CowLightStorageHost.supports(false, block, blockData + "Other", decisions), "foreign data map");
+        });
+
         t.test("exact parity with reference maps across inserts, updates, removals and negative coords", () -> {
             Long2ObjectOpenHashMap<DataLayer> refMap = new Long2ObjectOpenHashMap<>();
             Long2IntOpenHashMap refTop = new Long2IntOpenHashMap();
@@ -209,6 +247,7 @@ public final class CowLightSectionSnapshotTest {
         });
 
         CowLightLifetimeTest.add(t);
+        CowLightStorageDifferentialTest.add(t);
         t.finish();
     }
 }

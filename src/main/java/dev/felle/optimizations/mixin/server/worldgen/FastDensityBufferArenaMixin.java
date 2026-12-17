@@ -23,13 +23,25 @@ import org.spongepowered.asm.mixin.Unique;
  */
 @Mixin(targets = "net.minecraft.world.level.levelgen.densityfunction.DensityBufferArena$1")
 public abstract class FastDensityBufferArenaMixin {
-    @Unique private static final int MAX_PER_THREAD = 24;
+    @Unique private static final int MAX_PER_THREAD =
+            (Runtime.getRuntime().maxMemory() <= 3L * 1024L * 1024L * 1024L
+                    || Runtime.getRuntime().availableProcessors() <= 4) ? 8 : 16;
     @Unique private static final int MAX_CACHED_CAPACITY = 65536;
 
     @Unique
     private static final class ThreadPool {
         final ScopedDensityBuffer[] entries = new ScopedDensityBuffer[MAX_PER_THREAD];
         int count;
+        int epoch = WorldgenOptimizations.densityPoolEpoch();
+
+        void syncEpoch() {
+            int current = WorldgenOptimizations.densityPoolEpoch();
+            if (epoch != current) {
+                Arrays.fill(entries, 0, count, null);
+                count = 0;
+                epoch = current;
+            }
+        }
     }
 
     @Unique private static final ThreadLocal<ThreadPool> FELLESOPT_POOL = ThreadLocal.withInitial(ThreadPool::new);
@@ -40,6 +52,7 @@ public abstract class FastDensityBufferArenaMixin {
             return original.call(size);
         }
         ThreadPool pool = FELLESOPT_POOL.get();
+        pool.syncEpoch();
         int n = pool.count;
         if (n > 0) {
             int maxFit = Math.max(size * 2, size + 256);
@@ -76,6 +89,7 @@ public abstract class FastDensityBufferArenaMixin {
         int cap = ((DensityBufferAccessor) buffer).fellesopt$values().length;
         if (cap > 0 && cap <= MAX_CACHED_CAPACITY) {
             ThreadPool pool = FELLESOPT_POOL.get();
+            pool.syncEpoch();
             if (pool.count < MAX_PER_THREAD) {
                 pool.entries[pool.count++] = buffer;
                 return;

@@ -1,9 +1,11 @@
 package dev.felle.optimizations.culling;
 
+import com.mojang.blaze3d.vertex.PoseStack;
 import dev.felle.optimizations.compat.IrisCompat;
 import dev.felle.optimizations.api.FellesOptApi;
 import dev.felle.optimizations.core.Features;
 import dev.felle.optimizations.compat.FakeHaxCompat;
+import dev.felle.optimizations.mixin.culling.entity.EntityRendererInvoker;
 import dev.felle.optimizations.visibility.Visibility;
 import dev.felle.optimizations.visibility.VisibilityService;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
@@ -11,6 +13,9 @@ import java.util.concurrent.atomic.AtomicLong;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.entity.state.EntityRenderState;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.Entity;
@@ -38,6 +43,8 @@ public final class EntityCulling {
     private static final long KEY_SPACE = 1L << 60;
 
     // Per-frame state, render thread only.
+    // Owned by the render thread. A frame admitted with no geometry is distinct from a skipped frame.
+    public static long attemptedFrames, admittedFrames, inhibitedFrames, alternatePasses;
     private static boolean inFrame;
     private static double camX, camY, camZ;
     private static Entity cameraEntity;
@@ -84,8 +91,9 @@ public final class EntityCulling {
         inFrame = false;
         if (!Features.ENTITY_CULLING.active()) return;
         try {
-            if (IrisCompat.alternateEntityPass()) return;
-            if (FakeHaxCompat.cullingInhibited()) return;
+            attemptedFrames++;
+            if (IrisCompat.alternateEntityPass()) { alternatePasses++; return; }
+            if (FakeHaxCompat.cullingInhibited()) { inhibitedFrames++; return; }
             Minecraft mc = Minecraft.getInstance();
             ClientLevel level = mc.level;
             if (level == null || camera == null) return;
@@ -108,13 +116,33 @@ public final class EntityCulling {
                 return;
             }
             inFrame = true;
+            if (inFrame) admittedFrames++;
         } catch (Throwable t) {
+            cameraEntity = null;
+            cameraRoot = null;
             Features.ENTITY_CULLING.fail("beginFrame", t);
         }
     }
 
+    /** Release world/entity references on disconnect or level change. */
+    public static void resetLevel() {
+        inFrame = false;
+        cameraEntity = null;
+        cameraRoot = null;
+        nameTagOnlyIds.clear();
+        culledIds.clear();
+        lastCulledIds.clear();
+        lastNameTagOnlyIds.clear();
+        testedIds.clear();
+        lastTestedIds.clear();
+        drawnIds.clear();
+        lastDrawnIds.clear();
+    }
+
     /** End of {@code extractVisibleEntities}. */
     public static void endFrame() {
+        cameraEntity = null;
+        cameraRoot = null;
         if (!inFrame) {
             lastTested = lastCulled = lastNameTags = lastKept = 0;
             lastCulledIds.clear();
@@ -189,6 +217,27 @@ public final class EntityCulling {
     /** True when the render state extracted for this entity should draw only its name tag. */
     public static boolean nameTagOnly(Entity entity) {
         return inFrame && !nameTagOnlyIds.isEmpty() && nameTagOnlyIds.contains(entity.getId());
+    }
+
+    /** Restore the caller's pose before the dispatcher falls back to a normal submit. */
+    public static void submitNameOnly(EntityRendererInvoker renderer, EntityRenderState state, PoseStack poses,
+                                      SubmitNodeCollector collector, CameraRenderState camera, double x, double y, double z) {
+        PoseStack.Pose parent = poses.last();
+        poses.pushPose();
+        boolean submitted = false;
+        try {
+            poses.translate(x, y, z);
+            renderer.fellesopt$submitNameDisplay(state, poses, collector, camera);
+            submitted = true;
+        } finally {
+            if (submitted || poses.getClass() != PoseStack.class) {
+                poses.popPose();
+            } else {
+                // Vanilla pushes again around score and name submission. A collector can throw
+                // before that inner pop, leaving both pushes above the dispatcher's pose.
+                while (poses.last() != parent && !poses.isEmpty()) poses.popPose();
+            }
+        }
     }
 
     static boolean neverCull(Entity entity) {

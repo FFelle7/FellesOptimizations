@@ -219,6 +219,97 @@ public final class SharedChunkLight {
         }
     }
 
+    private static final boolean SOLO_LIGHT_BYPASS = Boolean.parseBoolean(System.getProperty("fellesopt.soloLightBypass", "true"));
+    private static final boolean SOLO_LIGHT_AUDIT = Boolean.getBoolean("fellesopt.soloLightAudit");
+    static final int SOLO_AUDIT_LIMIT = 16;
+    // Only the owner thread reads the live player count. Leave dedicated servers unchanged.
+    private static MinecraftServer integrated;
+    private static volatile long singleRecipientSkips;
+    private static boolean auditingSolo;
+    private static volatile long auditSamples, auditMatches, auditBytes, auditMismatches, auditErrors;
+    private static volatile long skyDataSamples, blockDataSamples;
+    private static volatile String auditFailure = "";
+
+    static boolean bypassForRecipients(boolean requested, boolean local, int players) {
+        return requested && local && players >= 0 && players <= 1;
+    }
+
+    public static boolean soloBypassRequested() { return SOLO_LIGHT_BYPASS; }
+    public static long singleRecipientSkips() { return singleRecipientSkips; }
+    public static boolean soloAuditRequested() { return SOLO_LIGHT_AUDIT; }
+    public static int soloAuditLimit() { return SOLO_AUDIT_LIMIT; }
+    public static String soloAuditFailure() { return auditFailure; }
+    public static long soloAuditSamples() { return auditSamples; }
+    public static long soloAuditMatches() { return auditMatches; }
+    public static long soloAuditBytes() { return auditBytes; }
+    public static long soloAuditMismatches() { return auditMismatches; }
+    public static long soloAuditErrors() { return auditErrors; }
+    public static long skyDataSamples() { return skyDataSamples; }
+    public static long blockDataSamples() { return blockDataSamples; }
+
+    static boolean auditPending(long attempted, long errors, long different) {
+        return attempted < SOLO_AUDIT_LIMIT && errors == 0 && different == 0;
+    }
+
+    static boolean sameLightWire(byte[] original, byte[] fastBytes, byte[] materialized) {
+        return java.util.Arrays.equals(original, fastBytes) && java.util.Arrays.equals(original, materialized);
+    }
+
+    // Sample one owner-thread packet without a second constructor call, world
+    // read, cache publication, artificial hit or synthetic network send.
+    private static void auditSolo(ClientboundLightUpdatePacketData original) {
+        if (auditingSolo || !active || Thread.currentThread() != ownerThread || integrated == null
+                || !auditPending(auditSamples, auditErrors, auditMismatches)) return;
+        auditingSolo = true;
+        auditSamples++;
+        try {
+            byte[] baseline = CachedLight.encodeWireBytes(original);
+            CachedLight detached = new CachedLight(0L, 0L, new Object(), original);
+            ClientboundLightUpdatePacketData recipient = detached.instantiateForRecipient();
+            if (!((Object) recipient instanceof WireCachedLightData wire))
+                throw new IllegalStateException("Missing light wire accessor");
+            ByteBuf buffer = Unpooled.buffer(baseline.length);
+            try {
+                // encodeWireBytes sizes from mutable getters, which invalidate the
+                // attached wire. Exercise the untouched fast writer directly first.
+                if (!wire.fellesopt$tryWriteWire(buffer))
+                    throw new IllegalStateException("Missing sealed light data");
+                byte[] fastBytes = new byte[buffer.readableBytes()];
+                buffer.readBytes(fastBytes);
+                if (recipient.skyYMask() == original.skyYMask() || wire.fellesopt$tryWriteWire(buffer))
+                    throw new IllegalStateException("Light accessor isolation failed");
+                byte[] materialized = CachedLight.encodeWireBytes(recipient);
+                // Mutate only the detached recipient. A sibling and the source
+                // must still serialize to the exact original payload.
+                recipient.skyYMask().flip(0);
+                recipient.blockYMask().flip(0);
+                recipient.emptySkyYMask().flip(0);
+                recipient.emptyBlockYMask().flip(0);
+                if (!recipient.skyUpdates().isEmpty()) {
+                    recipient.skyUpdates().get(0)[0] ^= 1;
+                    skyDataSamples++;
+                }
+                if (!recipient.blockUpdates().isEmpty()) {
+                    recipient.blockUpdates().get(0)[0] ^= 1;
+                    blockDataSamples++;
+                }
+                if (!sameLightWire(baseline, CachedLight.encodeWireBytes(original),
+                        CachedLight.encodeWireBytes(detached.instantiateForRecipient())))
+                    throw new IllegalStateException("Light recipient mutation escaped");
+                auditBytes += baseline.length;
+                if (sameLightWire(baseline, fastBytes, materialized)) auditMatches++;
+                else auditMismatches++;
+            } finally {
+                buffer.release();
+            }
+        } catch (RuntimeException | LinkageError | AssertionError failure) {
+            auditFailure = failure.getClass().getName();
+            auditErrors++;
+        } finally {
+            auditingSolo = false;
+        }
+    }
+
     private static volatile Thread ownerThread;
     private static volatile boolean active;
     private static volatile Object epoch = new Object();
@@ -273,6 +364,7 @@ public final class SharedChunkLight {
             || !LightEngineStorageAccessor.class.isAssignableFrom(LightEngine.class)
             || !RevisionedLightStorage.class.isAssignableFrom(LayerLightSectionStorage.class)) return;
         ownerThread = server.getRunningThread();
+        integrated = SOLO_LIGHT_BYPASS && !server.isDedicatedServer() ? server : null;
         epoch = new Object();
         clearInternal();
         resetCounters();
@@ -284,6 +376,7 @@ public final class SharedChunkLight {
         epoch = new Object();
         clearInternal();
         ownerThread = null;
+        integrated = null;
     }
 
     public static void onDataPackReloadStart() {
@@ -324,6 +417,17 @@ public final class SharedChunkLight {
             || !(engine instanceof LevelLightEngineLayersAccessor layers)) {
             fallbacks++;
             return originalBuilder.get();
+        }
+        // A local packet has no other current recipient. Avoid sealing copies and
+        // encoding a wire payload. A guest restores the normal revision checks on
+        // the next packet. Light mutation tracking remains live in both modes.
+        if (bypassForRecipients(SOLO_LIGHT_BYPASS, integrated != null,
+                integrated == null ? 0 : integrated.getPlayerCount())) {
+            if (!CACHE.isEmpty()) clearInternal();
+            ClientboundLightUpdatePacketData packet = originalBuilder.get();
+            singleRecipientSkips++;
+            if (SOLO_LIGHT_AUDIT) auditSolo(packet);
+            return packet;
         }
         RevisionedLightStorage skyStorage = storageOf(layers.fellesopt$skyEngine());
         RevisionedLightStorage blockStorage = storageOf(layers.fellesopt$blockEngine());
@@ -445,6 +549,10 @@ public final class SharedChunkLight {
 
     public static void resetCounters() {
         hits = misses = seals = sealNanos = cloneNanos = 0L;
+        singleRecipientSkips = 0L;
+        auditSamples = auditMatches = auditBytes = auditMismatches = auditErrors = 0L;
+        skyDataSamples = blockDataSamples = 0L;
+        auditFailure = "";
         staleInvalidations = concurrentSkips = evictions = unloadEvictions = fallbacks = bytesAvoided = 0L;
         WIRE_FAST_WRITES.reset();
         peakRetainedBytes = retainedBytes;
@@ -475,9 +583,9 @@ public final class SharedChunkLight {
         return String.format(Locale.ROOT,
             "SharedChunkLight: hits=%d misses=%d (%.2f%%) seals=%d seal_ms=%.3f clone_ms=%.3f wire_fast=%d "
                 + "stale_inv=%d concurrent_skips=%d evictions=%d unload_evictions=%d fallbacks=%d "
-                + "entries=%d retained_bytes=%d peak_bytes=%d bytes_avoided=%d",
+                + "entries=%d retained_bytes=%d peak_bytes=%d bytes_avoided=%d solo_requested=%b single_recipient_skips=%d",
             hits, misses, hitPct, seals, sealNanos / 1e6, cloneNanos / 1e6, WIRE_FAST_WRITES.sum(),
             staleInvalidations, concurrentSkips, evictions, unloadEvictions, fallbacks,
-            CACHE.size(), retainedBytes, peakRetainedBytes, bytesAvoided);
+            CACHE.size(), retainedBytes, peakRetainedBytes, bytesAvoided, SOLO_LIGHT_BYPASS, singleRecipientSkips);
     }
 }

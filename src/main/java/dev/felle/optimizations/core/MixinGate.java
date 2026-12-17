@@ -24,57 +24,121 @@ public final class MixinGate implements IMixinConfigPlugin {
 
     @Override public String getRefMapperConfig() { return null; }
 
+    // A finite set of configuration/target pairs. Include the experimental early returns.
+    private static final java.util.Map<String, String> decisions = new java.util.concurrent.ConcurrentHashMap<>();
+
+    public static java.util.Map<String, String> decisions() { return java.util.Map.copyOf(decisions); }
+
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
+        boolean selected = select(targetClassName, mixinClassName);
+        decisions.putIfAbsent(mixinClassName + "@" + targetClassName, selected ? "pending" : "gated");
+        return selected;
+    }
+
+    private boolean select(String targetClassName, String mixinClassName) {
+        if (mixinClassName.contains(".render.shader.StackGuard")) {
+            // Repairs a broken OS invariant and logs it; stays active in safe mode.
+            return Boolean.parseBoolean(System.getProperty("fellesopt.stackGuard", "true"));
+        }
+        if (mixinClassName.contains(".render.shader.")) {
+            return !Boot.safeMode() && (!mixinClassName.endsWith(".ShaderTranslationMixin")
+                    || Boolean.parseBoolean(System.getProperty("fellesopt.shaderTranslations", "true")));
+        }
+        if (mixinClassName.contains(".render.storage.")) {
+            return StorageCompatibility.permitted();
+        }
+        if (mixinClassName.contains(".render.transientmem.")) {
+            if (Boot.safeMode()) return false;
+            if (mixinClassName.endsWith(".GlRenderPassPushBatchMixin")
+                    || mixinClassName.endsWith(".FrontendRenderPassPushBatchMixin")) {
+                return Boolean.parseBoolean(System.getProperty("fellesopt.terrainPushBatch", "true"));
+            }
+            if (mixinClassName.endsWith(".DefaultChunkRendererPushBatchMixin")) {
+                return FabricLoader.getInstance().isModLoaded("sodium")
+                        && Boolean.parseBoolean(System.getProperty("fellesopt.terrainPushBatch", "true"));
+            }
+            if (mixinClassName.endsWith(".RenderSectionManagerTickThrottleMixin")) {
+                return FabricLoader.getInstance().isModLoaded("sodium")
+                        && Boolean.parseBoolean(System.getProperty("fellesopt.sodiumSetupThrottle", "true"));
+            }
+            if (mixinClassName.endsWith(".GlBufferRangeMapMixin")) {
+                return Boolean.parseBoolean(System.getProperty("fellesopt.transientMemoryPool", "true"))
+                        && Boolean.parseBoolean(System.getProperty("fellesopt.mutableRangeMap", "true"));
+            }
+            if (mixinClassName.endsWith(".GlStateCacheMixin")
+                    || mixinClassName.endsWith(".VertexArrayCloseMixin")) {
+                return Boolean.parseBoolean(System.getProperty("fellesopt.glStateCache", "true"));
+            }
+            if (mixinClassName.endsWith(".GuiNodeBoundsMixin")
+                    || mixinClassName.endsWith(".GuiRenderStateMixin")) {
+                return Boolean.parseBoolean(System.getProperty("fellesopt.guiBoundsCache", "true"));
+            }
+            if (mixinClassName.endsWith(".LivingEntityCullBoxMixin")) {
+                return Boolean.parseBoolean(System.getProperty("fellesopt.fastEntityFlags", "true"));
+            }
+            return Boolean.parseBoolean(System.getProperty("fellesopt.transientMemoryPool", "true"));
+        }
         if (mixinClassName.contains(".server.chunkarray.")) {
-            FabricLoader loader = FabricLoader.getInstance();
-            return ExperimentalFlags.bulkPaletteWrite()
-                && !loader.isModLoaded("vmp") && !loader.isModLoaded("c2me");
+            return ExperimentalFlags.bulkPaletteWrite() && ExperimentalOwnership.blocked(ExperimentalFlags.BULK_PALETTE_WRITE) == null;
         }
         if (mixinClassName.contains(".server.chunkread.")) {
             return ExperimentalFlags.bulkPaletteRead();
         }
         if (mixinClassName.contains(".server.sharedsections.")) {
-            FabricLoader loader = FabricLoader.getInstance();
-            return ExperimentalFlags.sharedChunkSections()
-                && !loader.isModLoaded("vmp") && !loader.isModLoaded("c2me");
+            return ExperimentalFlags.sharedChunkSections() && ExperimentalOwnership.blocked(ExperimentalFlags.SHARED_CHUNK_SECTIONS) == null;
         }
         if (mixinClassName.contains(".server.sharedlight.")) {
-            FabricLoader loader = FabricLoader.getInstance();
-            return ExperimentalFlags.sharedChunkLight()
-                && !loader.isModLoaded("vmp") && !loader.isModLoaded("c2me") && !loader.isModLoaded("scalablelux") && !loader.isModLoaded("starlight");
+            return ExperimentalFlags.sharedChunkLight() && ExperimentalOwnership.blocked(ExperimentalFlags.SHARED_CHUNK_LIGHT) == null;
         }
         if (mixinClassName.contains(".server.cowlight.")) {
-            FabricLoader loader = FabricLoader.getInstance();
-            return ExperimentalFlags.cowLightStorage()
-                && !loader.isModLoaded("scalablelux") && !loader.isModLoaded("starlight");
+            return ExperimentalFlags.cowLightStorage() && ExperimentalOwnership.blocked(ExperimentalFlags.COW_LIGHT_STORAGE) == null;
+        }
+        if (mixinClassName.contains(".server.advancement.")) {
+            if (Boot.safeMode() || FabricLoader.getInstance().isModLoaded("lithium")) return false;
+            if (mixinClassName.endsWith(".EnterBlockMixin")) {
+                return Boolean.getBoolean("fellesopt.enterBlockMiss");
+            }
+            return Boolean.parseBoolean(System.getProperty("fellesopt.fastAdvancements", "true"));
         }
         if (mixinClassName.contains(".server.combat.")) {
-            FabricLoader loader = FabricLoader.getInstance();
-            return ExperimentalFlags.fastEnchantmentIter()
-                && !loader.isModLoaded("lithium");
+            if (mixinClassName.endsWith(".EntitySharedFlagMixin")
+                    || mixinClassName.endsWith(".SynchedEntityDataFlagMixin")) {
+                return !Boot.safeMode() && Boolean.parseBoolean(System.getProperty("fellesopt.fastEntityFlags", "true"));
+            }
+            return ExperimentalFlags.fastEnchantmentIter() && ExperimentalOwnership.blocked(ExperimentalFlags.FAST_ENCHANTMENT_ITER) == null;
         }
         if (mixinClassName.contains(".server.collision.")) {
-            FabricLoader loader = FabricLoader.getInstance();
-            return ExperimentalFlags.emptySectionCollision()
-                && !loader.isModLoaded("lithium");
+            return ExperimentalFlags.emptySectionCollision() && ExperimentalOwnership.blocked(ExperimentalFlags.EMPTY_SECTION_COLLISION) == null;
         }
         if (mixinClassName.contains(".server.chunktrace.")) {
             return !Boot.safeMode() && Boolean.getBoolean("fellesopt.traceServerChunks") && !FabricLoader.getInstance().isModLoaded("vmp");
         }
+        if (mixinClassName.equals("dev.felle.optimizations.mixin.server.worldgen.AquiferRankMixin")
+                || mixinClassName.equals("dev.felle.optimizations.mixin.server.worldgen.AquiferRankFillMixin")) {
+            return AquiferRankCompatibility.permitted();
+        }
         if (mixinClassName.contains(".server.worldgen.")) {
             if (Boot.safeMode()) return false;
             boolean all = ExperimentalFlags.fastWorldgen();
+            if (mixinClassName.endsWith(".FourBitStorageMixin")) {
+                return Boolean.getBoolean("fellesopt.fourBitWords")
+                    && (all || Boolean.getBoolean("fellesopt.fastPaletteCount"))
+                    && ExperimentalFlags.sharedChunkSections()
+                    && ExperimentalOwnership.blocked(ExperimentalFlags.SHARED_CHUNK_SECTIONS) == null
+                    && ExperimentalOwnership.blocked(ExperimentalFlags.FAST_WORLDGEN) == null
+                    && CompatCapabilities.fourBitStorage();
+            }
             if (mixinClassName.endsWith(".FastPaletteCountMixin")
                 || mixinClassName.endsWith(".FastPaletteDataMixin")
                 || mixinClassName.endsWith(".FastPalettedReencodeMixin")) {
                 return (all || Boolean.getBoolean("fellesopt.fastPaletteCount"))
-                    && !FabricLoader.getInstance().isModLoaded("c2me");
+                    && ExperimentalOwnership.blocked(ExperimentalFlags.FAST_WORLDGEN) == null;
             }
             if (mixinClassName.endsWith(".FastClimateParameterListMixin")
                 || mixinClassName.endsWith(".FastMultiNoiseBiomeSourceMixin")) {
                 return (all || Boolean.getBoolean("fellesopt.fastClimate"))
-                    && !FabricLoader.getInstance().isModLoaded("c2me");
+                    && ExperimentalOwnership.blocked(ExperimentalFlags.FAST_WORLDGEN) == null;
             }
             if (mixinClassName.endsWith(".FastMaterialRuleMixin")
                 || mixinClassName.endsWith(".FastMaterialColumnMixin")
@@ -83,7 +147,7 @@ public final class MixinGate implements IMixinConfigPlugin {
                 || mixinClassName.endsWith(".FastXoroshiroFactoryMixin")
                 || mixinClassName.endsWith(".FastVerticalGradientMixin")) {
                 return (all || Boolean.getBoolean("fellesopt.fastMaterialRules"))
-                    && !FabricLoader.getInstance().isModLoaded("c2me");
+                    && ExperimentalOwnership.blocked(ExperimentalFlags.FAST_WORLDGEN) == null;
             }
             if (mixinClassName.endsWith(".FastDoFillMixin")
                 || mixinClassName.endsWith(".FastUniformSectionMixin")
@@ -91,7 +155,7 @@ public final class MixinGate implements IMixinConfigPlugin {
                 || mixinClassName.endsWith(".NoiseBasedAquiferAccessor")
                 || mixinClassName.endsWith(".FastNoiseAquiferMixin")) {
                 return (all || Boolean.getBoolean("fellesopt.fastDoFill"))
-                    && !FabricLoader.getInstance().isModLoaded("c2me");
+                    && ExperimentalOwnership.blocked(ExperimentalFlags.FAST_WORLDGEN) == null;
             }
             if (mixinClassName.endsWith(".DensityBufferAccessor")
                 || mixinClassName.endsWith(".ScopedDensityBufferAccessor")
@@ -103,19 +167,18 @@ public final class MixinGate implements IMixinConfigPlugin {
                 return (all || Boolean.getBoolean("fellesopt.fastMaterialRules")
                     || Boolean.getBoolean("fellesopt.fastDoFill")
                     || Boolean.getBoolean("fellesopt.fastClimate") && mixinClassName.endsWith("DensityBufferAccessor"))
-                    && !FabricLoader.getInstance().isModLoaded("c2me");
+                    && ExperimentalOwnership.blocked(ExperimentalFlags.FAST_WORLDGEN) == null;
             }
             if (mixinClassName.endsWith(".ParallelWorldgenMixin") || mixinClassName.endsWith(".ParallelTemplateCacheMixin")) {
-                return FabricLoader.getInstance().getEnvironmentType() == EnvType.SERVER && ExperimentalFlags.parallelWorldgen()
-                    && !FabricLoader.getInstance().isModLoaded("c2me");
+                return ExperimentalFlags.parallelWorldgen() && ExperimentalOwnership.blocked(ExperimentalFlags.PARALLEL_WORLDGEN) == null;
             }
             return false;
         }
         if (mixinClassName.contains(".server.autosave.")) {
-            return ExperimentalFlags.smoothAutosave() && !FabricLoader.getInstance().isModLoaded("servercore");
+            return ExperimentalFlags.smoothAutosave() && ExperimentalOwnership.blocked(ExperimentalFlags.SMOOTH_AUTOSAVE) == null;
         }
         if (mixinClassName.contains(".server.chunksend.")) {
-            return ExperimentalFlags.directionalChunkSend() && !FabricLoader.getInstance().isModLoaded("vmp");
+            return ExperimentalFlags.directionalChunkSend() && ExperimentalOwnership.blocked(ExperimentalFlags.DIRECTIONAL_CHUNK_SEND) == null;
         }
         if (mixinClassName.contains(".server.worldgentrace.")) {
             return !Boot.safeMode() && Boolean.getBoolean("fellesopt.traceWorldgen");
@@ -125,6 +188,9 @@ public final class MixinGate implements IMixinConfigPlugin {
             boolean items = ExperimentalFlags.gpuInstancedItems();
             boolean models = ExperimentalFlags.gpuInstancedModels();
             boolean particles = ExperimentalFlags.gpuInstancedParticles();
+            if (mixinClassName.endsWith(".PreparedFeatureAccessor")) {
+                return (items || models) && Boolean.parseBoolean(System.getProperty("fellesopt.lazyGear", "true"));
+            }
             if (mixinClassName.endsWith(".FeatureRenderDispatcherGpuScopeMixin")) {
                 return items || models || particles;
             }
@@ -151,6 +217,14 @@ public final class MixinGate implements IMixinConfigPlugin {
         if (mixinClassName.contains(".server.pipeline.")) {
             return ExperimentalFlags.traceChunkPipeline() && !FabricLoader.getInstance().isModLoaded("vmp");
         }
+        if (mixinClassName.contains(".render.indirect.")) {
+            if (!IndirectSupport.STATUS.equals("verified")) return false;
+            if (mixinClassName.endsWith(".TerrainViewMixin")) return IndirectSupport.VIEWS;
+            return mixinClassName.endsWith(".TerrainCommandMixin") && IndirectSupport.INDIRECT;
+        }
+        if (mixinClassName.contains(".render.shortindex.")) return ShortIndexSupport.STATUS.equals("verified");
+        if (mixinClassName.contains(".render.planes.")) return TerrainSupport.STATUS.equals("verified");
+        if (mixinClassName.contains(".render.expiry.")) return ChunkExpirySupport.STATUS.equals("verified");
         if (mixinClassName.contains(".render.chunkvis.")) {
             return ExperimentalFlags.traceChunkPipeline();
         }
@@ -171,6 +245,7 @@ public final class MixinGate implements IMixinConfigPlugin {
 
     @Override
     public void postApply(String targetClassName, ClassNode targetClass, String mixinClassName, IMixinInfo mixinInfo) {
+        decisions.put(mixinClassName + "@" + targetClassName, "applied");
         BuildProvenance.recordAppliedMixin();
         Feature feature = Features.forMixin(mixinClassName);
         if (feature != null) feature.markApplied(targetClassName, mixinClassName);

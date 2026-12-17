@@ -238,6 +238,8 @@ jar {
 tasks.named('test') { enabled = false }
 [
     coreTest: 'dev.felle.optimizations.core.CoreTests',
+    storageCompatibilityTest: 'dev.felle.optimizations.core.StorageCompatibilityTests',
+    occlusionContractTest: 'dev.felle.optimizations.compat.FakeHaxCompatTests',
     recoveryTest: 'dev.felle.optimizations.core.RecoveryTests',
     occlusionVolumeTest: 'dev.felle.optimizations.visibility.OcclusionVolumeTests',
     raycastTest: 'dev.felle.optimizations.visibility.RaycastTests',
@@ -249,6 +251,7 @@ tasks.named('test') { enabled = false }
     simTest: 'dev.felle.optimizations.sim.SimTests',
     cowLightTest: 'dev.felle.optimizations.sim.CowLightSectionSnapshotTest',
     arenaPoolTest: 'dev.felle.optimizations.tools.ArenaPoolTests',
+    shaderTranslationTest: 'dev.felle.optimizations.render.ShaderTranslationTests',
     renderLogicTest: 'dev.felle.optimizations.render.RenderLogicTests'
 ].each { taskName, entryPoint ->
     tasks.register(taskName, JavaExec) {

@@ -16,6 +16,7 @@ import dev.felle.optimizations.render.particle.PackedCombatParticles;
 import dev.felle.optimizations.render.particle.PackedSweepTests;
 import dev.felle.optimizations.render.particle.PackedTownParticles;
 import java.util.ArrayDeque;
+import net.minecraft.util.LightCoordsUtil;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.phys.AABB;
 import com.mojang.blaze3d.vertex.PoseStack;
@@ -30,6 +31,7 @@ import java.util.List;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.core.Direction;
 import org.joml.Matrix3f;
@@ -40,7 +42,50 @@ import org.joml.Vector3f;
 /** Geometry behind model back-face skipping, and texture opacity classification of real model cubes. */
 public final class RenderLogicTests {
     public static void main(String[] args) {
+        if (System.getProperty("fellesopt.idlePoll") == null) System.setProperty("fellesopt.idlePoll", "true");
         TestSupport t = new TestSupport("RenderLogic");
+        t.test("cube arguments reuse vanilla boxes and preserve all other packed bits", () -> {
+            for (int i = 0; i < 16; i++) {
+                for (int sky = 0; sky < 16; sky++) {
+                    int packed = LightCoordsUtil.pack(i, sky);
+                    Integer light = CubeCulling.boxedLight(packed);
+                    check(light.intValue() == packed && light == CubeCulling.boxedLight(packed), "packed light");
+                }
+                for (boolean hurt : new boolean[]{false, true}) {
+                    int packed = OverlayTexture.pack(i, OverlayTexture.v(hurt));
+                    Integer overlay = CubeCulling.boxedOverlay(packed);
+                    check(overlay.intValue() == packed && overlay == CubeCulling.boxedOverlay(packed), "overlay");
+                }
+            }
+            for (int i = 0; i < 65536; i++) {
+                int smooth = LightCoordsUtil.smoothPack(i & 255, i >>> 8);
+                check(CubeCulling.boxedLight(smooth).intValue() == smooth, "smooth light");
+            }
+            for (int bit = 0; bit < Integer.SIZE; bit++) {
+                int light = LightCoordsUtil.FULL_BRIGHT ^ (1 << bit);
+                int overlay = OverlayTexture.NO_OVERLAY ^ (1 << bit);
+                check(CubeCulling.boxedLight(light).intValue() == light, "custom light");
+                check(CubeCulling.boxedOverlay(overlay).intValue() == overlay, "custom overlay");
+            }
+        });
+        t.test("opacity lookup separates skin tokens and cube identity across clear", () -> {
+            var head = new ModelPart.Cube(0, 0, -4, -8, -4, 8, 8, 8, 0, 0, 0, false, 64, 64, EnumSet.allOf(Direction.class));
+            var hat = new ModelPart.Cube(32, 0, -4, -8, -4, 8, 8, 8, 0, 0, 0, false, 64, 64, EnumSet.allOf(Direction.class));
+            var empty = TextureOpacity.fromAlpha(64, 64, new int[4096]);
+            var pixels = new int[4096];
+            java.util.Arrays.fill(pixels, 255);
+            var full = TextureOpacity.fromAlpha(64, 64, pixels);
+            long before = TextureOpacity.cubeMisses;
+            for (int i = 0; i < 10; i++) {
+                check(TextureOpacity.classifyCube(empty, head) == TextureOpacity.TRANSPARENT, "transparent");
+                check(TextureOpacity.classifyCube(full, head) == TextureOpacity.OPAQUE, "opaque");
+                check(TextureOpacity.classifyCube(empty, hat) == TextureOpacity.TRANSPARENT, "second cube");
+            }
+            check(TextureOpacity.cubeMisses == before + 3, "three unique entries");
+            TextureOpacity.clear();
+            check(TextureOpacity.classifyCube(full, head) == TextureOpacity.OPAQUE, "reloaded");
+            check(TextureOpacity.cubeMisses == before + 4, "retired cache miss");
+        });
         t.test("map colors, uploads, replacement, failure and eviction", MapMirrorTests::run);
 
         t.test("packed collision sweeps include protruding neighbors on every section face", PackedSweepTests::run);
@@ -260,10 +305,82 @@ public final class RenderLogicTests {
                 check(retiredMesh.isClosed() && ring.retiredBytes() == 0, "signaled retired buffer closed and released");
                 ring.abandon(s0Reused);
             }
+            // No GPU context required. Mirror reservation, interrupted submit, reload and reactivation.
+            try (FencedInstanceRing idle = new FencedInstanceRing("idle", 1, 65536, mockOps)) {
+                int first = fenceSignals.size();
+                var pending = FencedInstanceRing.class.getDeclaredField("slotScanRequired");
+                pending.setAccessible(true);
+                var slot = idle.acquireSlot(512, 10);
+                check(slot != null && idle.reserveFreeSlot(10) == null, "nested poll must respect an in-use slot");
+                idle.commitAndFence(slot, 10);
+                idle.poll(10);
+                check(pending.getBoolean(idle) == Boolean.parseBoolean(System.getProperty("fellesopt.idlePoll", "true")),
+                        "same-frame fence must arm idle tracking even at zero age");
+                idle.poll(16);
+                check(idle.oldestFenceAgeFrames() == 6 && idle.reserveFreeSlot(16) == null,
+                        "unsignaled slot must stay busy");
+                fenceSignals.get(first)[0] = true;
+                idle.poll(17);
+                check(!pending.getBoolean(idle) && idle.oldestFenceAgeFrames() == 0 && idle.busySlotCount() == 0,
+                        "last completed fence must drain the slot work");
+                var field = FencedInstanceRing.class.getDeclaredField("onFenceCompleteCallbacks");
+                field.setAccessible(true);
+                @SuppressWarnings("unchecked")
+                List<Runnable> callbacks = (List<Runnable>) field.get(idle);
+                AtomicInteger fired = new AtomicInteger();
+                callbacks.add(fired::incrementAndGet);
+                idle.poll(18);
+                idle.poll(19);
+                check(fired.get() == 1, "callback alone must wake the poll exactly once");
+                GpuBuffer mesh = mockOps.allocate("reload", 128);
+                idle.retireBuffer(mesh, 128, 20);
+                callbacks.add(fired::incrementAndGet);
+                idle.poll(22);
+                check(!mesh.isClosed() && idle.oldestFenceAgeFrames() == 2 && fired.get() == 1,
+                        "retired mesh alone keeps maintenance active and defers the callback");
+                fenceSignals.get(first + 1)[0] = true;
+                idle.poll(23);
+                check(mesh.isClosed() && idle.retiredCount() == 0 && fired.get() == 2,
+                        "reload retirement drains without another submission");
+                var reserved = idle.reserveFreeSlot(24);
+                check(reserved == slot, "drained slot becomes reusable");
+                idle.abandon(reserved);
+                var resumed = idle.reserveFreeSlot(25);
+                check(resumed == slot, "no-draw abandon must release the slot");
+                callbacks.add(() -> idle.commitAndFence(resumed, 25));
+                idle.poll(25);
+                idle.poll(27);
+                check(idle.oldestFenceAgeFrames() == 2 && idle.busySlotCount() == 1,
+                        "callback submission must rearm maintenance after an idle period");
+            }
             check(closedBuffers.get() == allocated.get(), "all GPU buffers closed on ring shutdown");
             check(closedFences.get() == fenceSignals.size(), "all GPU fences closed on ring shutdown");
         });
+        t.test("feature index prunes only absent or drained groups by exact type identity", () -> {
+            var groups = new java.util.IdentityHashMap<Object, Object>();
+            var item = new String("feature");
+            var model = new String("feature");
+            var list = new ArrayList<Object>();
+            list.add(new Object());
+            groups.put(item, list);
+            check(!GpuDispatcherScope.noGroups(groups, item), "pending ordered or translucent group is real work");
+            check(GpuDispatcherScope.noGroups(groups, model), "equal but distinct feature keys must not alias");
+            list.clear();
+            check(GpuDispatcherScope.noGroups(groups, item), "host retains empty lists after close");
+            list.add(new Object());
+            check(!GpuDispatcherScope.noGroups(groups, item), "a new frame must see the refilled list");
+            groups.put(item, null);
+            check(!GpuDispatcherScope.noGroups(groups, item), "malformed entry must not certify a skip");
+            groups.put(item, new ArrayList<Object>() {
+                @Override public boolean isEmpty() { throw new AssertionError("foreign list observed"); }
+            });
+            check(!GpuDispatcherScope.noGroups(groups, item), "custom group list takes the original path");
+            check(!GpuDispatcherScope.noGroups(new java.util.HashMap<>(), model), "foreign map is not certified");
+            check(!GpuDispatcherScope.noGroups(null, item) && !GpuDispatcherScope.noGroups(groups, null),
+                    "unknown source or key must retain the original walk");
+        });
         t.test("dispatcher lanes: main, then a non-nested sibling pass when allowed, nothing else", () -> {
+            check(GpuDispatcherScope.selectLane(true, 1, null, false) == null, "nested main must not reset its outer ring");
             check(GpuDispatcherScope.selectLane(true, 0, null, false) == GpuLane.MAIN, "main dispatcher");
             check(GpuDispatcherScope.selectLane(false, 0, GpuLane.SUN_SHADOW, true) == GpuLane.SUN_SHADOW, "vetted sun shadow");
             check(GpuDispatcherScope.selectLane(false, 0, GpuLane.REFLECTION, true) == GpuLane.REFLECTION, "vetted reflection");
@@ -735,6 +852,48 @@ public final class RenderLogicTests {
                     }
                 }
             }
+        });
+        dev.felle.optimizations.render.gpu.ModelBaseInstanceChecks.register(t);
+        dev.felle.optimizations.render.gpu.GpuModelPartMeshCacheChecks.register(t);
+        t.test("portable terrain push-constant stride alignment and low-end warm-block budgets", () -> {
+            check(dev.felle.optimizations.render.gpu.TransientMemoryPool.alignRecordStride(20, 256) == 256, "align 256");
+            check(dev.felle.optimizations.render.gpu.TransientMemoryPool.alignRecordStride(20, 64) == 64, "align 64");
+            check(dev.felle.optimizations.render.gpu.TransientMemoryPool.alignRecordStride(20, 16) == 32, "align 16");
+            check(dev.felle.optimizations.render.gpu.TransientMemoryPool.alignRecordStride(20, 20) == 20, "exact align");
+            check(dev.felle.optimizations.render.gpu.TransientMemoryPool.alignRecordStride(20, 0) == -1, "zero align");
+            check(dev.felle.optimizations.render.gpu.TransientMemoryPool.alignRecordStride(20, -4) == -1, "neg align");
+            var fullGl = new dev.felle.optimizations.core.HardwareCapabilityProfile.GlCaps(true, true, true, true, true, true, 12288);
+            var igpuGl = new dev.felle.optimizations.core.HardwareCapabilityProfile.GlCaps(true, true, true, true, true, true, -1);
+            var hiSys = new dev.felle.optimizations.core.HardwareCapabilityProfile.SystemSpec(12, 6L * dev.felle.optimizations.core.HardwareCapabilityProfile.GIB, "Windows 11", "amd64");
+            var nv = dev.felle.optimizations.core.HardwareCapabilityProfile.evaluate("NVIDIA Corporation", "NVIDIA GeForce RTX 5070/PCIe/SSE2", "3.3.0 NVIDIA 621.47", fullGl, hiSys);
+            var amdIgpu = dev.felle.optimizations.core.HardwareCapabilityProfile.evaluate("AMD", "AMD Radeon 780M Graphics", "4.6 Mesa 24.2.0", igpuGl, hiSys);
+            check(dev.felle.optimizations.render.gpu.TransientMemoryPool.maxWarmBlocksFor(2L << 30, nv) == 2, "2G cap");
+            check(dev.felle.optimizations.render.gpu.TransientMemoryPool.maxWarmBlocksFor(3L << 30, nv) == 4, "3G cap");
+            check(dev.felle.optimizations.render.gpu.TransientMemoryPool.maxWarmBlocksFor(6L << 30, amdIgpu) == 4, "iGPU cap");
+            check(dev.felle.optimizations.render.gpu.TransientMemoryPool.maxWarmBlocksFor(6L << 30, nv) == 8, "discrete cap");
+            check(nv.decision("terrain_push_batch").tier() == dev.felle.optimizations.core.HardwareCapabilityProfile.FeatureTier.SUPPORTED_AUTO, "push batch auto");
+            check(nv.decision("mutable_range_map").tier() == dev.felle.optimizations.core.HardwareCapabilityProfile.FeatureTier.SUPPORTED_AUTO, "range map auto");
+            check(nv.decision("sodium_setup_throttle").tier() == dev.felle.optimizations.core.HardwareCapabilityProfile.FeatureTier.SUPPORTED_AUTO, "setup throttle auto");
+            // GlStateCache program/VAO skip, deletion invalidation, and reset safety
+            dev.felle.optimizations.render.gpu.GlStateCache.reset();
+            dev.felle.optimizations.render.gpu.GlStateCache.setProgramAndVaoEnabled(true);
+            check(!dev.felle.optimizations.render.gpu.GlStateCache.trySkipUseProgram(7), "first program bind");
+            check(dev.felle.optimizations.render.gpu.GlStateCache.trySkipUseProgram(7), "repeat program skip");
+            dev.felle.optimizations.render.gpu.GlStateCache.onDeleteProgram(7);
+            check(!dev.felle.optimizations.render.gpu.GlStateCache.trySkipUseProgram(7), "rebind after delete");
+            check(!dev.felle.optimizations.render.gpu.GlStateCache.trySkipBindVao(12), "first vao bind");
+            check(dev.felle.optimizations.render.gpu.GlStateCache.trySkipBindVao(12), "repeat vao skip");
+            dev.felle.optimizations.render.gpu.GlStateCache.onDeleteVao(12);
+            check(!dev.felle.optimizations.render.gpu.GlStateCache.trySkipBindVao(12), "rebind vao after delete");
+            dev.felle.optimizations.render.gpu.GlStateCache.reset();
+            // BoundedAreaList exact union-box rejection invariant
+            var areas = new BoundedAreaList<net.minecraft.client.renderer.state.gui.ScreenArea>();
+            check(!areas.mightIntersect(0, 0, 10, 10), "empty list disjoint");
+            areas.add(() -> new net.minecraft.client.gui.navigation.ScreenRectangle(10, 10, 10, 10));
+            check(!areas.mightIntersect(20, 10, 30, 20), "edge touching is disjoint");
+            check(areas.mightIntersect(19, 19, 30, 30), "overlapping intersects");
+            areas.clear();
+            check(!areas.mightIntersect(15, 15, 16, 16), "cleared list disjoint");
         });
         t.finish();
     }

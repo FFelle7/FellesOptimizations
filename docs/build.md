@@ -10,9 +10,9 @@ python tools/report.py
 
 Omit `--offline` on a fresh machine. The two Python scripts use the standard library and were tested with Python 3.12.
 
-The [13 executable suites](tests.txt) ran 158 checks with zero failures. Use `check` to run them. The standard JUnit task is disabled. Some tests inject exceptions to check recovery, so look for the suite totals and final Gradle status.
+The [16 executable suites](tests.txt) passed. Use `check` to run them. The standard JUnit task is disabled. Some tests inject exceptions to check recovery, so look for the suite totals and final Gradle status.
 
-The [archive check](artifact.json) inspected 438 entries and six mixin configurations. It checks the mod metadata and looks for development fixtures that would leak into the game. The recorded checksum identifies this local build. The [combat runs](../BENCHMARKS.md) used an earlier build.
+The [archive check](artifact.json) inspected 564 entries and six mixin configurations. It checks the mod metadata and looks for development fixtures that would leak into the game. The recorded checksum identifies this local build. The [combat runs](../BENCHMARKS.md) used an earlier build.
 
 Compiling the smoke, neutral and server test fixtures checks their dependencies. Running the game is a separate step. The graphical captures here came from earlier OpenGL sessions. Vulkan remains untested.
 

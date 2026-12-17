@@ -3,7 +3,6 @@ package dev.felle.optimizations.diag;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2LongLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
-import it.unimi.dsi.fastutil.longs.LongArrayList;
 import java.util.Arrays;
 import java.util.Locale;
 
@@ -38,7 +37,8 @@ public final class ChunkVisibilityLatency {
     private static final Long2LongOpenHashMap VISIBLE_PENDING_NS = new Long2LongOpenHashMap(256);
     private static final Long2LongOpenHashMap VISIBLE_FWD_FLAG = new Long2LongOpenHashMap(256);
     private static final Long2IntOpenHashMap VISIBLE_SAMPLE_Y = new Long2IntOpenHashMap(256);
-    private static final LongArrayList RESOLVED_SCRATCH = new LongArrayList(64);
+    private static long probeRevision;
+    private static boolean polling;
 
     private static final float[] QUEUE_TO_SEND_ALL_MS = new float[MAX_SAMPLES];
     private static final float[] QUEUE_TO_SEND_FWD_MS = new float[MAX_SAMPLES];
@@ -51,6 +51,15 @@ public final class ChunkVisibilityLatency {
     private static final float[] E2E_INSTALL_FWD_MS = new float[MAX_SAMPLES];
     private static final float[] TRUE_E2E_ALL_MS = new float[MAX_SAMPLES];
     private static final float[] TRUE_E2E_FWD_MS = new float[MAX_SAMPLES];
+
+    // Load only for a trace. All four windows share a single index in order of observed eligibility.
+    private static final class MatchedForward {
+        static final float[] TO_INSTALL = new float[MAX_SAMPLES];
+        static final float[] TO_NEIGHBORS = new float[MAX_SAMPLES];
+        static final float[] TO_ELIGIBLE = new float[MAX_SAMPLES];
+        static final float[] TOTAL = new float[MAX_SAMPLES];
+    }
+    private static int matchedForwardCount;
 
     private static int q2sAllCount, q2sFwdCount, s2rCount, r2iCount, i2nCount, n2vCount, i2vCount;
     private static int e2eInstallAllCount, e2eInstallFwdCount, trueE2eAllCount, trueE2eFwdCount;
@@ -75,6 +84,8 @@ public final class ChunkVisibilityLatency {
 
     public static synchronized void reset() {
         epoch++;
+        probeRevision++;
+        matchedForwardCount = 0;
         canceled = unobserved = unmatched = 0;
         PENDING_NS.clear();
         SENT_NS.clear();
@@ -169,6 +180,9 @@ public final class ChunkVisibilityLatency {
     }
 
     public static synchronized void onClientChunkInstalled(long packedChunkPos, int surfaceBlockY) {
+        probeRevision++;
+        // Even a replacement with an unobserved packet must retire the previous surface and timing.
+        forgetProbe(packedChunkPos);
         long tRecv = RECV_NS.remove(packedChunkPos);
         if (tRecv < 0L) return;
         long now = System.nanoTime();
@@ -189,8 +203,6 @@ public final class ChunkVisibilityLatency {
                 }
             }
         }
-        // A replacement is a new installation, never a continuation of old neighbor readiness.
-        forgetProbe(packedChunkPos);
         if (VISIBLE_INSTALL_NS.size() >= MAX_TRACKED_VISIBLE) {
             forgetProbe(VISIBLE_INSTALL_NS.firstLongKey());
             droppedEvictions++;
@@ -206,6 +218,7 @@ public final class ChunkVisibilityLatency {
     }
 
     public static synchronized void onClientChunkUnloaded(long packedChunkPos) {
+        probeRevision++;
         RECV_NS.remove(packedChunkPos);
         SENT_NS.remove(packedChunkPos);
         PENDING_NS.remove(packedChunkPos);
@@ -221,41 +234,65 @@ public final class ChunkVisibilityLatency {
         VISIBLE_SAMPLE_Y.remove(packedChunkPos);
     }
 
-    public static synchronized void pollFirstVisible(SectionVisibilityProbe probe) {
+    public static void pollFirstVisible(SectionVisibilityProbe probe) {
         pollFirstVisible(probe, null);
+    }
+
+    // One client-owner batch. Scratch holds no renderer, packet, level or probe references.
+    private static final class Batch {
+        static final long[] keys = new long[MAX_TRACKED_VISIBLE];
+        static final int[] sampleY = new int[MAX_TRACKED_VISIBLE];
+        static final boolean[] neighbors = new boolean[MAX_TRACKED_VISIBLE];
+        static final boolean[] eligible = new boolean[MAX_TRACKED_VISIBLE];
     }
 
     /**
      * Polls newly installed chunks once per render frame using {@code LevelRenderer.isSectionCompiledAndVisible}
      * and optional 8-neighbor readiness check, measuring first observed neighbor readiness separately from section eligibility.
      */
-    public static synchronized void pollFirstVisible(SectionVisibilityProbe probe, NeighborReadinessProbe neighborProbe) {
-        if (VISIBLE_INSTALL_NS.isEmpty()) return;
-        long now = System.nanoTime();
-        RESOLVED_SCRATCH.clear();
-        var it = VISIBLE_INSTALL_NS.long2LongEntrySet().fastIterator();
-        while (it.hasNext()) {
-            var entry = it.next();
-            long packed = entry.getLongKey();
-            int cx = (int) packed;
-            int cz = (int) (packed >> 32);
-            if (neighborProbe != null && VISIBLE_NEIGHBORS_NS.get(packed) < 0L) {
-                if (neighborProbe.areAll8NeighborsLoaded(cx, cz)) {
-                    VISIBLE_NEIGHBORS_NS.put(packed, now);
-                    long tInstall = entry.getLongValue();
-                    if (now >= tInstall) {
-                        record(INSTALL_TO_NEIGHBORS_MS, i2nCount++, (now - tInstall) * 1e-6f);
-                    }
-                }
+    public static void pollFirstVisible(SectionVisibilityProbe probe, NeighborReadinessProbe neighborProbe) {
+        int size = 0;
+        long revision, now;
+        synchronized (ChunkVisibilityLatency.class) {
+            if (polling || VISIBLE_INSTALL_NS.isEmpty()) return;
+            revision = probeRevision;
+            now = System.nanoTime();
+            var it = VISIBLE_INSTALL_NS.keySet().iterator();
+            while (it.hasNext()) {
+                long key = it.nextLong();
+                Batch.keys[size] = key;
+                Batch.sampleY[size] = VISIBLE_SAMPLE_Y.get(key);
+                Batch.neighbors[size] = neighborProbe != null && VISIBLE_NEIGHBORS_NS.get(key) < 0L;
+                size++;
             }
-            int sampleY = VISIBLE_SAMPLE_Y.get(packed);
-            if (probe.isSectionCompiledAndVisible(cx, sampleY, cz)) {
-                RESOLVED_SCRATCH.add(packed);
+            polling = true;
+        }
+        // Renderer and client world queries must never hold up the integrated sender's timestamps.
+        boolean complete = false;
+        try {
+            for (int i = 0; i < size; i++) {
+                int cx = (int) Batch.keys[i], cz = (int) (Batch.keys[i] >> 32);
+                Batch.neighbors[i] = Batch.neighbors[i] && neighborProbe.areAll8NeighborsLoaded(cx, cz);
+                Batch.eligible[i] = probe.isSectionCompiledAndVisible(cx, Batch.sampleY[i], cz);
+            }
+            complete = true;
+        } finally {
+            synchronized (ChunkVisibilityLatency.class) {
+                polling = false;
+                if (complete && revision == probeRevision) publishBatch(size, now);
             }
         }
-        int resolved = RESOLVED_SCRATCH.size();
-        for (int i = 0; i < resolved; i++) {
-            long packed = RESOLVED_SCRATCH.getLong(i);
+    }
+
+    private static void publishBatch(int size, long now) {
+        for (int i = 0; i < size; i++) {
+            long packed = Batch.keys[i];
+            if (Batch.neighbors[i]) {
+                VISIBLE_NEIGHBORS_NS.put(packed, now);
+                long installed = VISIBLE_INSTALL_NS.get(packed);
+                if (now >= installed) record(INSTALL_TO_NEIGHBORS_MS, i2nCount++, (now - installed) * 1e-6f);
+            }
+            if (!Batch.eligible[i]) continue;
             long tInstall = VISIBLE_INSTALL_NS.remove(packed);
             long tNeighbors = VISIBLE_NEIGHBORS_NS.remove(packed);
             long tPending = VISIBLE_PENDING_NS.remove(packed);
@@ -273,10 +310,16 @@ public final class ChunkVisibilityLatency {
                 record(TRUE_E2E_ALL_MS, trueE2eAllCount++, trueE2e);
                 if (fwd) {
                     record(TRUE_E2E_FWD_MS, trueE2eFwdCount++, trueE2e);
+                    if (tInstall >= tPending && tNeighbors >= tInstall && now >= tNeighbors) {
+                        int index = matchedForwardCount++;
+                        record(MatchedForward.TO_INSTALL, index, (tInstall - tPending) * 1e-6f);
+                        record(MatchedForward.TO_NEIGHBORS, index, (tNeighbors - tInstall) * 1e-6f);
+                        record(MatchedForward.TO_ELIGIBLE, index, (now - tNeighbors) * 1e-6f);
+                        record(MatchedForward.TOTAL, index, trueE2e);
+                    }
                 }
             }
         }
-        RESOLVED_SCRATCH.clear();
     }
 
     private static void record(float[] ring, int idx, float valMs) {
@@ -311,6 +354,10 @@ public final class ChunkVisibilityLatency {
             pctSummary(INSTALL_TO_VISIBLE_MS, i2vCount),
             pctSummary(E2E_INSTALL_FWD_MS, e2eInstallFwdCount),
             pctSummary(TRUE_E2E_ALL_MS, trueE2eAllCount),
-            pctSummary(TRUE_E2E_FWD_MS, trueE2eFwdCount));
+            pctSummary(TRUE_E2E_FWD_MS, trueE2eFwdCount))
+            + " | matched_fwd_queue->install(" + pctSummary(MatchedForward.TO_INSTALL, matchedForwardCount)
+            + ") | matched_fwd_install->nbr8(" + pctSummary(MatchedForward.TO_NEIGHBORS, matchedForwardCount)
+            + ") | matched_fwd_nbr8->eligible(" + pctSummary(MatchedForward.TO_ELIGIBLE, matchedForwardCount)
+            + ") | matched_fwd_queue->eligible(" + pctSummary(MatchedForward.TOTAL, matchedForwardCount) + ")";
     }
 }

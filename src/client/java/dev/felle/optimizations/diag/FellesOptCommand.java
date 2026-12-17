@@ -25,6 +25,7 @@ public final class FellesOptCommand {
     public static void register(CommandDispatcher<FabricClientCommandSource> dispatcher) {
         dispatcher.register(ClientCommands.literal("fellesopt")
             .executes(ctx -> send(ctx, StatsReport.lines()))
+            .then(ClientCommands.literal("health").executes(ctx -> send(ctx, OptimizationHealth.export())))
             .then(ClientCommands.literal("stats").executes(ctx -> send(ctx, StatsReport.lines())))
             .then(ClientCommands.literal("trace")
                 .then(ClientCommands.literal("chunks")
@@ -93,8 +94,11 @@ public final class FellesOptCommand {
                                 ctx.getSource().sendError(Component.literal("Unknown setting. See /fellesopt settings."));
                                 return 0;
                             }
-                            int stored = Boot.persistSetting(s, IntegerArgumentType.getInteger(ctx, "value"));
-                            ctx.getSource().sendFeedback(Component.literal(s.key + " is now " + stored));
+                            if (!Boot.tryPersistSetting(s, IntegerArgumentType.getInteger(ctx, "value"))) {
+                                ctx.getSource().sendError(Component.literal(Boot.settingsProblem()));
+                                return 0;
+                            }
+                            ctx.getSource().sendFeedback(Component.literal(s.key + " is now " + s.get()));
                             return 1;
                         }))))
             .then(ClientCommands.literal("optimize").executes(ctx -> send(ctx, PerformancePreset.apply())))
@@ -160,12 +164,13 @@ public final class FellesOptCommand {
             ctx.getSource().sendError(Component.literal("Unknown feature: " + id));
             return 0;
         }
-        Boot.persist(f, on);
-        if (f.setRuntimeEnabled(on)) {
-            ctx.getSource().sendFeedback(Component.literal(f.id + " is now " + (on ? "on" : "off") + " (" + f.status() + ")"));
-        } else {
-            ctx.getSource().sendFeedback(Component.literal(f.id + " saved as " + (on ? "on" : "off") + "; takes effect after a restart (" + f.status() + ")"));
+        if (!Boot.tryPersist(f, on)) {
+            ctx.getSource().sendError(Component.literal(Boot.settingsProblem()));
+            return 0;
         }
+        f.setRuntimeEnabled(on);
+        ctx.getSource().sendFeedback(Component.literal(f.id + " saved " + (on ? "on" : "off")
+            + ". Current status is " + f.status() + (!f.runtimeSwitchable && f.configEnabled() != on ? ". Restart to apply." : "")));
         return 1;
     }
 

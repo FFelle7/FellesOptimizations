@@ -12,11 +12,72 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.EquipmentSlotGroup;
 
 /** Pure logic behind the governor, pre-generation, tick throttling and worker priorities. */
 public final class SimTests {
     public static void main(String[] args) throws Exception {
         TestSupport t = new TestSupport("Sim");
+        t.test("enchantment slot matches every ordered pair and single group", () -> {
+            for (var slot : EquipmentSlot.values()) {
+                check(!EnchantmentSlots.matches(List.of(), slot), "empty");
+                for (var a : EquipmentSlotGroup.values()) {
+                    check(EnchantmentSlots.matches(List.of(a), slot) == a.test(slot), "one group");
+                    for (var b : EquipmentSlotGroup.values()) {
+                        var groups = List.of(a, b);
+                        check(EnchantmentSlots.matches(groups, slot) == groups.stream().anyMatch(g -> g.test(slot)), "ordered pair");
+                    }
+                }
+            }
+        });
+        t.test("slot matching observes edits and preserves fallback for custom lists", () -> {
+            var groups = new ArrayList<EquipmentSlotGroup>();
+            groups.add(EquipmentSlotGroup.ANY);
+            check(EnchantmentSlots.supported(groups), "plain list");
+            check(EnchantmentSlots.matches(groups, EquipmentSlot.HEAD), "any");
+            groups.clear();
+            check(!EnchantmentSlots.matches(groups, EquipmentSlot.HEAD), "cleared");
+            check(!EnchantmentSlots.supported(new java.util.LinkedList<>()), "custom traversal");
+            check(!EnchantmentSlots.supported(new ArrayList<EquipmentSlotGroup>() {}), "subclass");
+            check(EnchantmentSlots.supported(com.google.common.collect.ImmutableList.of(EquipmentSlotGroup.ANY)), "codec");
+        });
+        t.test("solo light bypass never changes dedicated or disabled sharing", () -> {
+            for (int players : new int[]{0, 1, 2, 250}) {
+                check(!SharedChunkLight.bypassForRecipients(false, true, players), "disabled local");
+                check(!SharedChunkLight.bypassForRecipients(false, false, players), "disabled dedicated");
+                check(!SharedChunkLight.bypassForRecipients(true, false, players), "dedicated");
+            }
+            check(!SharedChunkLight.bypassForRecipients(true, true, -1), "unknown population");
+        });
+        t.test("solo light admission follows each integrated population change", () -> {
+            int[] population = {0, 1, 2, 3, 1, 2, 1, 0};
+            boolean[] bypass = {true, true, false, false, true, false, true, true};
+            for (int i = 0; i < population.length; i++) {
+                check(SharedChunkLight.bypassForRecipients(true, true, population[i]) == bypass[i],
+                    "guest transition " + i);
+            }
+        });
+        t.test("detached light audit is bounded and stops on a problem", () -> {
+            check(SharedChunkLight.auditPending(0, 0, 0), "first packet");
+            check(SharedChunkLight.auditPending(SharedChunkLight.SOLO_AUDIT_LIMIT - 1, 0, 0), "last packet");
+            check(!SharedChunkLight.auditPending(SharedChunkLight.SOLO_AUDIT_LIMIT, 0, 0), "bounded");
+            check(!SharedChunkLight.auditPending(1, 1, 0), "error");
+            check(!SharedChunkLight.auditPending(1, 0, 1), "different bytes");
+        });
+        t.test("both detached light representations must equal the original bytes", () -> {
+            byte[] a = {1, 0, -1}, b = {1, 0, 0}, shorter = {1, 0};
+            check(SharedChunkLight.sameLightWire(a, a.clone(), a.clone()), "equal content");
+            check(!SharedChunkLight.sameLightWire(a, b, a), "changed fast writer");
+            check(!SharedChunkLight.sameLightWire(a, a, b), "changed materialization");
+            check(!SharedChunkLight.sameLightWire(a, shorter, shorter), "both truncated");
+        });
+        t.test("only share integrated chunk packets once a second player joins", () -> {
+            check(!SharedChunkSections.shouldShare(true, 0), "integrated startup");
+            check(!SharedChunkSections.shouldShare(true, 1), "solo");
+            check(SharedChunkSections.shouldShare(true, 2), "LAN or remote guest");
+            check(SharedChunkSections.shouldShare(false, 1), "dedicated policy unchanged");
+        });
 
         t.test("governor lowers one step after five slow seconds, then waits", () -> {
             GovernorPolicy p = new GovernorPolicy();
@@ -552,6 +613,13 @@ public final class SimTests {
                 "a neighbour bonus does not move a far chunk ahead of a near one");
             check(DirectionalChunkGenFocus.score(0, 20, 0f, 1f, 0.45f, 1f) < DirectionalChunkGenFocus.score(0, -20, 0f, 1f, 0.45f, 1f),
                 "ahead before behind");
+            var stationary = DirectionalChunkGenFocus.Viewer.fromLookAndMotion(0, 0, 0f, 1f, 0.0, 0.01);
+            check(stationary.fx() == 0f && stationary.fz() == 1f, "stationary keeps look direction");
+            var strafe = DirectionalChunkGenFocus.Viewer.fromLookAndMotion(0, 0, 0f, 1f, 0.8, 0.0);
+            check(strafe.fx() > 0.7f && strafe.fz() > 0.4f && Math.abs(strafe.fx() * strafe.fx() + strafe.fz() * strafe.fz() - 1f) < 1e-4f,
+                "fast movement blends travel and look directions");
+            var nanSafe = DirectionalChunkGenFocus.Viewer.fromLookAndMotion(0, 0, 0f, 1f, Double.NaN, 0.5);
+            check(nanSafe.fx() == 0f && nanSafe.fz() == 1f, "non-finite motion falls back to look");
         });
 
         t.test("directional order: every player in the dimension counts, others do not", () -> {
@@ -625,6 +693,18 @@ public final class SimTests {
             check(order.entries() == DirectionalChunkOrder.MAX_RECENT, "same owner");
             order.begin(new Object());
             check(order.entries() == 0, "new map at the same coordinates starts empty");
+        });
+        t.test("cross-bucket neighborhood scoring advances forward ring R+1 over rear ring R while preserving near-player priority", () -> {
+            var focus = DirectionalChunkGenFocus.capture(List.of(new DirectionalChunkGenFocus.Viewer(0, 0, 0f, 1f)), 1_000L);
+            float rearRingR = focus.score(0, -10, 0.55f);
+            float fwdRingR = focus.score(0, 10, 0.55f);
+            float fwdRingR1 = focus.score(0, 11, 0.55f);
+            float fwdRingR4 = focus.score(0, 14, 0.55f);
+            float nearRear = focus.score(0, -2, 0.55f);
+            check(nearRear < fwdRingR && nearRear < fwdRingR1, "near-player chunks within 3 always beat distant forward chunks");
+            check(fwdRingR < fwdRingR1 && fwdRingR1 < rearRingR && fwdRingR4 < rearRingR,
+                "forward neighborhood chunks in R+1..R+4 outrank behind-camera chunks in R");
+            check(DirectionalChunkOrder.MAX_RECENT >= 4096, "recent neighbor window covers RD 24-32");
         });
         t.finish();
     }

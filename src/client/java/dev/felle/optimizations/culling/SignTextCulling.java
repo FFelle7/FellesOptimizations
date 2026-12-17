@@ -25,7 +25,8 @@ public final class SignTextCulling {
     private SignTextCulling() {}
 
     public static void hiddenSide(SignBlockEntity sign, SignRenderState state, Vec3 camera) {
-        if (!Features.SIGN_TEXT_CULLING.active() || camera == null) return;
+        if (!Features.SIGN_TEXT_CULLING.active() || camera == null
+                || dev.felle.optimizations.compat.IrisCompat.shadersMayBeActive()) return;
         try {
             var blockState = sign.getBlockState();
             if (!(blockState.getBlock() instanceof SignBlock block)) return;

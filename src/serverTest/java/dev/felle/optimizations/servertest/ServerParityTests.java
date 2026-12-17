@@ -19,6 +19,7 @@ import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -62,6 +63,13 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.PalettedContainer;
+import net.minecraft.world.level.chunk.ProtoChunk;
+import net.minecraft.world.level.chunk.UpgradeData;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
+import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
+import net.minecraft.world.level.levelgen.RandomState;
+import net.minecraft.world.level.levelgen.blending.Blender;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.VoxelShape;
@@ -526,6 +534,8 @@ public final class ServerParityTests {
 
     @GameTest
     public void sharedChunkSectionsParity(GameTestHelper helper) {
+        if (Boolean.getBoolean("fellesopt.testFourBitWords"))
+            writeEvidence("four-bit-words.txt", FourBitWordParity.verify(helper));
         helper.assertTrue(SharedChunkSections.isActive() == SharedChunkSections.enabledByFlag(),
             "Section cache must honor configuration and compatibility gates");
         if (!SharedChunkSections.isActive()) {
@@ -558,7 +568,8 @@ public final class ServerParityTests {
             destination.release();
         }
 
-        exerciseSectionReentry(helper, chunk, empty, counts);
+        // Fabric reflects over every helper even when the optional section accessor is gated off.
+        exerciseSectionReentry(helper, chunk, empty, counts.fellesopt$nonEmptyBlockCount(), counts.fellesopt$fluidCount());
 
         // 1. Initial seal + hit + recipient buffer isolation
         assertSharedMatchesVanilla(helper, chunk, "initial seal");
@@ -655,8 +666,7 @@ public final class ServerParityTests {
     }
 
     private static void exerciseSectionReentry(GameTestHelper helper, LevelChunk chunk, LevelChunkSection section,
-                                              LevelChunkSectionCountsAccessor counts) {
-        short blocks = counts.fellesopt$nonEmptyBlockCount(), fluid = counts.fellesopt$fluidCount();
+                                              short blocks, short fluid) {
         int size = section.getSerializedSize();
         FriendlyByteBuf outer = new FriendlyByteBuf(Unpooled.buffer(size));
         FriendlyByteBuf inner = new FriendlyByteBuf(Unpooled.buffer(size));
@@ -1138,7 +1148,11 @@ public final class ServerParityTests {
     }
 
     @GameTest(maxTicks = 400)
-    public void fastWorldgenBitExactParity(GameTestHelper helper) {
+    public void fastWorldgenBitExactParity(GameTestHelper helper) throws Exception {
+        if (Boolean.getBoolean("fellesopt.fastClimate")
+            || dev.felle.optimizations.core.ExperimentalFlags.fastWorldgen()) {
+            ClimatePublicationTest.run();
+        }
         if (!WorldgenOptimizations.fastPaletteCountEnabled()
             && !WorldgenOptimizations.fastMaterialRulesEnabled()
             && !WorldgenOptimizations.fastDoFillEnabled()) {
@@ -1248,6 +1262,8 @@ public final class ServerParityTests {
 
             var biomeZoomSeed = net.minecraft.world.level.biome.BiomeManager.obfuscateSeed(624003L);
             int[][] testCoords = { {48, 48}, {49, 48}, {50, 48}, {51, 48} };
+            String packPin = System.getProperty("fellesopt.benchFourBitPack");
+            var packTrial = packPin == null ? null : new PalettePackTiming(packPin);
             for (int[] xz : testCoords) {
                 ChunkPos pos = new ChunkPos(xz[0], xz[1]);
                 var refChunk = new net.minecraft.world.level.chunk.ProtoChunk(
@@ -1283,6 +1299,7 @@ public final class ServerParityTests {
                 var refSecs = refChunk.getSections();
                 var candSecs = candChunk.getSections();
                 helper.assertTrue(refSecs.length == candSecs.length, "Section count mismatch at " + pos);
+                if (packTrial != null) packTrial.add(pos, refSecs);
                 for (int s = 0; s < refSecs.length; s++) {
                     for (int y = 0; y < 16; y++) {
                         for (int z = 0; z < 16; z++) {
@@ -1339,6 +1356,8 @@ public final class ServerParityTests {
                 }
             }
             helper.assertTrue(postProcessMarks > 0, "No chunk with fluid post-processing marks was sampled");
+            if (packTrial != null)
+                writeEvidence("palette-pack.csv", packTrial.capture(containerFactory.blockStatesStrategy()));
         } catch (Throwable t) {
             WorldgenOptimizations.setRuntimeEnabled(true);
             throw new RuntimeException("fastWorldgenBitExactParity failed", t);
@@ -1361,6 +1380,12 @@ public final class ServerParityTests {
 
     @GameTest(maxTicks = 4000)
     public void multiSeedMultiDimensionWorldgenParity(GameTestHelper helper) {
+        if (DensityProgram.THROUGHPUT) {
+            helper.assertTrue(DensityProgram.ENABLED && !DensityProgram.AUDIT,
+                "Density throughput requires testDensityCompiler=true and testDensityAudit=false in a separate JVM");
+            helper.assertTrue(Integer.getInteger("fellesopt.testStageRadius", -1) < 0,
+                "Disable stage fingerprinting during density timings");
+        }
         long initialPrograms = DensityProgram.CALLS.sum();
         long initialSavings = DensityProgram.PASSES_SAVED.sum();
         long initialMerged = DensityProgram.MERGED.sum();
@@ -1377,9 +1402,10 @@ public final class ServerParityTests {
         long totalBlocks = 0;
         long totalBiomes = 0;
         int totalChunks = 0;
+        Method createNoiseChunk, doFill;
 
         try {
-            var createNoiseChunk = net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator.class.getDeclaredMethod(
+            createNoiseChunk = net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator.class.getDeclaredMethod(
                 "createNoiseChunk",
                 net.minecraft.world.level.chunk.ChunkAccess.class,
                 net.minecraft.world.level.StructureManager.class,
@@ -1387,7 +1413,7 @@ public final class ServerParityTests {
                 net.minecraft.world.level.levelgen.RandomState.class,
                 net.minecraft.world.level.levelgen.NoiseSettings.class);
             createNoiseChunk.setAccessible(true);
-            var doFill = net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator.class.getDeclaredMethod(
+            doFill = net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator.class.getDeclaredMethod(
                 "doFill",
                 net.minecraft.world.level.levelgen.NoiseChunk.class,
                 net.minecraft.world.level.chunk.ChunkAccess.class);
@@ -1524,7 +1550,102 @@ public final class ServerParityTests {
             "PASS multiSeedMultiDimensionWorldgenParity (0 block diffs, 0 biome diffs, 0 heightmap diffs)",
             "dimensions=3 (overworld, nether, end) seeds=3 chunksVerified=" + totalChunks
                 + " blocksVerified=" + totalBlocks + " biomesVerified=" + totalBiomes));
+        if (DensityProgram.THROUGHPUT) {
+            try {
+                densityThroughput(helper, coords, createNoiseChunk, doFill);
+            } catch (ReflectiveOperationException error) {
+                throw new IllegalStateException("Density fill fixture failed", error);
+            }
+        }
         helper.succeed();
+    }
+
+    /** Synchronous Overworld noise creation and fill only. Excludes biome setup, surface, lighting and FULL. */
+    private static void densityThroughput(GameTestHelper helper, int[][] coords, Method createNoiseChunk, Method doFill)
+            throws ReflectiveOperationException {
+        final int warmup = 4, pairs = 8;
+        final long seed = 123456789L;
+        var level = helper.getLevel();
+        var registries = level.registryAccess();
+        var noise = registries.lookupOrThrow(net.minecraft.core.registries.Registries.NOISE);
+        var settings = registries.lookupOrThrow(net.minecraft.core.registries.Registries.NOISE_SETTINGS)
+            .getOrThrow(NoiseGeneratorSettings.OVERWORLD);
+        var biomes = net.minecraft.world.level.biome.MultiNoiseBiomeSource.createFromPreset(
+            registries.lookupOrThrow(net.minecraft.core.registries.Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST)
+                .getOrThrow(net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterLists.OVERWORLD));
+        var generator = new NoiseBasedChunkGenerator(biomes, settings);
+        var height = net.minecraft.world.level.LevelHeightAccessor.create(generator.getMinY(), generator.getGenDepth());
+        var shape = settings.value().noiseSettings().clampToHeightAccessor(height);
+        var containers = net.minecraft.world.level.chunk.PalettedContainerFactory.create(registries);
+        // Biome creation can leave the calling thread. It must not populate either timed sampler cache.
+        var biomeState = RandomState.create(noise, seed, settings.value());
+        RandomState[] states = new RandomState[2];
+        long[] intercepted = new long[2];
+        for (int arm = 0; arm < 2; arm++) {
+            var init = new DensityProgram.FillSample(arm == 1);
+            states[arm] = ScopedValue.where(DensityProgram.FillSample.CURRENT, init)
+                .call(() -> RandomState.create(noise, seed, settings.value()));
+            intercepted[arm] = init.intercepts;
+        }
+        var report = new ArrayList<String>();
+        report.add("phase,pair,first,seed,fillsPerArm,blocksCompared,offNs,onNs,offInterceptsTotal,onInterceptsTotal,"
+            + "offWrappers,offCalls,onWrappers,onCalls,onValues,onMerged,onPassesAvoided,offNoiseFillsPerSec,onNoiseFillsPerSec");
+        for (int round = 0; round < warmup + pairs; round++) {
+            ProtoChunk[][] chunks = new ProtoChunk[2][coords.length];
+            for (int i = 0; i < coords.length; i++) {
+                var pos = new ChunkPos(coords[i][0], coords[i][1]);
+                for (int arm = 0; arm < 2; arm++) {
+                    var chunk = new ProtoChunk(pos, UpgradeData.EMPTY, height, containers, null);
+                    generator.createBiomes(biomeState, Blender.empty(), level.structureManager(), chunk).join();
+                    chunk.setPersistedStatus(ChunkStatus.BIOMES);
+                    chunks[arm][i] = chunk;
+                }
+            }
+            var off = new DensityProgram.FillSample(false);
+            var on = new DensityProgram.FillSample(true);
+            long[] nanos = new long[2];
+            for (int step = 0; step < 2; step++) {
+                int arm = (round + step) & 1;
+                var sample = arm == 0 ? off : on;
+                helper.assertTrue(WorldgenOptimizations.isRuntimeEnabled(), "Other worldgen hooks must stay identical");
+                nanos[arm] = ScopedValue.where(DensityProgram.FillSample.CURRENT, sample).<Long, ReflectiveOperationException>call(() -> {
+                    long start = System.nanoTime();
+                    for (ProtoChunk chunk : chunks[arm]) {
+                        var nc = createNoiseChunk.invoke(generator, chunk, level.structureManager(), Blender.empty(),
+                            states[arm], shape);
+                        doFill.invoke(generator, nc, chunk);
+                    }
+                    return System.nanoTime() - start;
+                });
+                intercepted[arm] += sample.intercepts;
+            }
+            helper.assertTrue(nanos[0] > 0 && nanos[1] > 0 && intercepted[0] > 0 && intercepted[1] > 0,
+                "Missing timing or compile hook activity on a fixture owner");
+            helper.assertTrue(off.wrappers == 0 && off.calls == 0, "Control retained a compiled wrapper");
+            helper.assertTrue(on.wrappers == on.calls && on.calls > 0 && on.values > 0 && on.passesAvoided > 0,
+                "Missing or falling back density kernels in round " + round);
+            long blocks = 0;
+            for (int i = 0; i < coords.length; i++) {
+                var a = chunks[0][i].getSections();
+                var b = chunks[1][i].getSections();
+                helper.assertTrue(a.length == b.length && a.length > 0, "Mismatched section counts");
+                for (int section = 0; section < a.length; section++) {
+                    for (int y = 0; y < 16; y++) for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
+                        if (a[section].getBlockState(x, y, z) != b[section].getBlockState(x, y, z)) {
+                            helper.fail("Density mismatch at " + chunks[0][i].getPos() + " section " + section
+                                + " local " + x + "," + y + "," + z + " round " + round);
+                        }
+                        blocks++;
+                    }
+                }
+            }
+            report.add((round < warmup ? "warmup," + (round + 1) : "measure," + (round - warmup + 1))
+                + ((round & 1) == 0 ? ",off," : ",on,") + seed + "," + coords.length + "," + blocks
+                + "," + nanos[0] + "," + nanos[1] + "," + intercepted[0] + "," + intercepted[1]
+                + "," + off.wrappers + "," + off.calls + "," + on.wrappers + "," + on.calls + "," + on.values + "," + on.merged
+                + "," + on.passesAvoided + "," + (coords.length * 1.0e9 / nanos[0]) + "," + (coords.length * 1.0e9 / nanos[1]));
+        }
+        writeEvidence("density-throughput.csv", report);
     }
 
     @GameTest(maxTicks = 6000)
@@ -1730,6 +1851,165 @@ public final class ServerParityTests {
             "chunksVerified=" + positions.size() + " multiBiomeChunks=" + multiBiomeChunks
                 + " nbtRoundTrips=" + nbtRoundTrips + " blocksVerified=" + totalBlocks
                 + " biomesVerified=" + totalBiomes + " concurrentRTreeTieDiffs=" + concurrentTieDiffs));
+        helper.succeed();
+    }
+
+    @GameTest
+    @SuppressWarnings("removal")
+    public void advancementTriggerIndexParity(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var server = level.getServer();
+        var player = helper.makeMockServerPlayerInLevel();
+        try {
+            var advancements = player.getAdvancements();
+            var advMgr = server.getAdvancements();
+            var diamondAdv = advMgr.get(Identifier.withDefaultNamespace("story/mine_diamond"));
+            var stoneAdv = advMgr.get(Identifier.withDefaultNamespace("story/mine_stone"));
+            var recipeAdv = advMgr.get(Identifier.withDefaultNamespace("recipes/tools/diamond_pickaxe"));
+            helper.assertTrue(diamondAdv != null && stoneAdv != null && recipeAdv != null,
+                "Expected vanilla story/recipe advancements to exist");
+
+            long invBefore = dev.felle.optimizations.sim.AdvancementTriggerIndex.inventoryIndexedCalls();
+            long recBefore = dev.felle.optimizations.sim.AdvancementTriggerIndex.recipeIndexedCalls();
+
+            // 1. Single-item InventoryChangeTrigger: empty stack must not award, diamond must award, cobblestone must not award diamond
+            player.getInventory().setItem(0, ItemStack.EMPTY);
+            net.minecraft.advancements.triggers.CriteriaTriggers.INVENTORY_CHANGED.trigger(player, player.getInventory(), ItemStack.EMPTY);
+            helper.assertTrue(!advancements.getOrStartProgress(diamondAdv).isDone(),
+                "Empty stack must not award story/mine_diamond");
+
+            ItemStack diamond = new ItemStack(Items.DIAMOND);
+            player.getInventory().setItem(0, diamond);
+            net.minecraft.advancements.triggers.CriteriaTriggers.INVENTORY_CHANGED.trigger(player, player.getInventory(), diamond);
+            helper.assertTrue(advancements.getOrStartProgress(diamondAdv).isDone(),
+                "Diamond pickup must award story/mine_diamond through indexed path");
+            helper.assertTrue(!advancements.getOrStartProgress(stoneAdv).isDone(),
+                "Diamond pickup must not award unrelated story/mine_stone");
+
+            // 2. Revoke and re-award must invalidate/rebuild index cleanly
+            for (String crit : diamondAdv.value().criteria().keySet()) {
+                advancements.revoke(diamondAdv, crit);
+            }
+            helper.assertTrue(!advancements.getOrStartProgress(diamondAdv).isDone(), "Revoke must clear progress");
+            net.minecraft.advancements.triggers.CriteriaTriggers.INVENTORY_CHANGED.trigger(player, player.getInventory(), diamond);
+            helper.assertTrue(advancements.getOrStartProgress(diamondAdv).isDone(),
+                "Re-trigger after revoke must award story/mine_diamond again");
+
+            // 3. RecipeUnlockedTrigger: matching recipe awards, non-matching does not, revoke+re-trigger awards again
+            for (String crit : recipeAdv.value().criteria().keySet()) {
+                advancements.revoke(recipeAdv, crit);
+            }
+            var pickaxeKey = ResourceKey.create(Registries.RECIPE, Identifier.withDefaultNamespace("diamond_pickaxe"));
+            var swordKey = ResourceKey.create(Registries.RECIPE, Identifier.withDefaultNamespace("diamond_sword"));
+            var pickaxeRecipe = server.getRecipeManager().byKey(pickaxeKey).orElseThrow();
+            var swordRecipe = server.getRecipeManager().byKey(swordKey).orElseThrow();
+            net.minecraft.advancements.triggers.CriteriaTriggers.RECIPE_UNLOCKED.trigger(player, swordRecipe);
+            helper.assertTrue(!advancements.getOrStartProgress(recipeAdv).isDone(),
+                "Unrelated recipe unlock must not award recipes/tools/diamond_pickaxe");
+            net.minecraft.advancements.triggers.CriteriaTriggers.RECIPE_UNLOCKED.trigger(player, pickaxeRecipe);
+            helper.assertTrue(advancements.getOrStartProgress(recipeAdv).isDone(),
+                "Matching recipe unlock must award recipes/tools/diamond_pickaxe through indexed path");
+            for (String crit : recipeAdv.value().criteria().keySet()) {
+                advancements.revoke(recipeAdv, crit);
+            }
+            net.minecraft.advancements.triggers.CriteriaTriggers.RECIPE_UNLOCKED.trigger(player, pickaxeRecipe);
+            helper.assertTrue(advancements.getOrStartProgress(recipeAdv).isDone(),
+                "Re-trigger after revoke must award recipes/tools/diamond_pickaxe again");
+
+            long invDelta = dev.felle.optimizations.sim.AdvancementTriggerIndex.inventoryIndexedCalls() - invBefore;
+            long recDelta = dev.felle.optimizations.sim.AdvancementTriggerIndex.recipeIndexedCalls() - recBefore;
+            helper.assertTrue(invDelta >= 3 && recDelta >= 3,
+                "Expected indexed advancement triggers to execute (inv=" + invDelta + ", rec=" + recDelta + ")");
+            writeEvidence("advancement-trigger-index-parity.txt", List.of(
+                "PASS advancementTriggerIndexParity (invCalls=" + invDelta + ", recipeCalls=" + recDelta
+                    + ", lazySkips=" + dev.felle.optimizations.sim.AdvancementTriggerIndex.lazyContextSkips() + ")"));
+        } finally {
+            server.getPlayerList().remove(player);
+        }
+        helper.succeed();
+    }
+
+    @GameTest
+    @SuppressWarnings("removal")
+    public void fastPoseAndBlockTraverseParity(GameTestHelper helper) {
+        // 1. Verify BlockGetter.forEachBlockIntersectedBetween matches exact block visits, order, and step index
+        //    across zero-move, same-cell move, boundary crossing, diagonal move, and early abort.
+        net.minecraft.world.phys.Vec3[] pairs = {
+            new net.minecraft.world.phys.Vec3(10.2, 64.1, 10.2), new net.minecraft.world.phys.Vec3(10.25, 64.15, 10.25),
+            new net.minecraft.world.phys.Vec3(10.4, 64.2, 10.4), new net.minecraft.world.phys.Vec3(10.35, 64.18, 10.45),
+            new net.minecraft.world.phys.Vec3(10.2, 64.1, 10.2), new net.minecraft.world.phys.Vec3(11.8, 64.9, 10.7),
+            new net.minecraft.world.phys.Vec3(-3.3, 64.1, -5.7), new net.minecraft.world.phys.Vec3(-3.35, 64.15, -5.68),
+        };
+        for (int i = 0; i < pairs.length; i += 2) {
+            var from = pairs[i];
+            var to = pairs[i + 1];
+            var endBox = new AABB(to.x - 0.3, to.y, to.z - 0.3, to.x + 0.3, to.y + 1.8, to.z + 0.3).deflate(1.0E-5);
+            var visited = new ArrayList<String>();
+            boolean ok = net.minecraft.world.level.BlockGetter.forEachBlockIntersectedBetween(from, to, endBox, (pos, step) -> {
+                visited.add(pos.getX() + "," + pos.getY() + "," + pos.getZ() + "@" + step);
+                return true;
+            });
+            helper.assertTrue(ok && !visited.isEmpty(), "forEachBlockIntersectedBetween must visit blocks for case " + i);
+            // Verify early-stop returns false immediately on first block
+            int[] stopCount = {0};
+            boolean stopped = net.minecraft.world.level.BlockGetter.forEachBlockIntersectedBetween(from, to, endBox, (pos, step) -> {
+                stopCount[0]++;
+                return false;
+            });
+            helper.assertTrue(!stopped && stopCount[0] == 1, "Early-stop must return false after 1 visit");
+        }
+
+        // 2. Verify FastPlayerPoseMixin sets exact poses in open air, 1.5-block ceiling (CROUCHING), and 1-block tunnel (SWIMMING).
+        var level = helper.getLevel();
+        var server = level.getServer();
+        var player = helper.makeMockServerPlayerInLevel();
+        try {
+            BlockPos base = helper.absolutePos(new BlockPos(2, 2, 2));
+            // Clear 3x4x3 area
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dy = 0; dy <= 3; dy++) {
+                    for (int dz = -1; dz <= 1; dz++) {
+                        level.setBlock(base.offset(dx, dy, dz), Blocks.AIR.defaultBlockState(), 3);
+                    }
+                }
+            }
+            level.setBlock(base.below(), Blocks.STONE.defaultBlockState(), 3);
+            player.setPos(base.getX() + 0.5, base.getY(), base.getZ() + 0.5);
+            Method updatePose = net.minecraft.world.entity.player.Player.class.getDeclaredMethod("updatePlayerPose");
+            updatePose.setAccessible(true);
+
+            // Open air -> STANDING
+            updatePose.invoke(player);
+            helper.assertTrue(player.getPose() == net.minecraft.world.entity.Pose.STANDING,
+                "Expected STANDING in open air, got " + player.getPose());
+
+            // 1.5-block ceiling (block at y+2 with slab at y+1? Put solid block at y+2 -> only 2 blocks headroom fits;
+            // put upper slab at y+1 -> 1.5m headroom fits CROUCHING (1.5m) wait: block at y+1.5 via bottom slab at y+1?
+            // Bottom slab at y+1 gives 1.0..1.5 blocked -> only 1.0m headroom -> SWIMMING!
+            // Top slab at y+1 gives 1.5..2.0 blocked -> 1.5m headroom -> CROUCHING!)
+            level.setBlock(base.above(1), Blocks.STONE_SLAB.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.SlabBlock.TYPE, net.minecraft.world.level.block.state.properties.SlabType.TOP), 3);
+            updatePose.invoke(player);
+            helper.assertTrue(player.getPose() == net.minecraft.world.entity.Pose.CROUCHING,
+                "Expected CROUCHING under 1.5m ceiling, got " + player.getPose());
+
+            // Full block at y+1 -> 1.0m tunnel -> SWIMMING
+            level.setBlock(base.above(1), Blocks.STONE.defaultBlockState(), 3);
+            updatePose.invoke(player);
+            helper.assertTrue(player.getPose() == net.minecraft.world.entity.Pose.SWIMMING,
+                "Expected SWIMMING under 1.0m ceiling, got " + player.getPose());
+
+            // Restore open air -> back to STANDING
+            level.setBlock(base.above(1), Blocks.AIR.defaultBlockState(), 3);
+            updatePose.invoke(player);
+            helper.assertTrue(player.getPose() == net.minecraft.world.entity.Pose.STANDING,
+                "Expected STANDING again after removing ceiling, got " + player.getPose());
+            writeEvidence("fast-pose-traverse-parity.txt", List.of("PASS fastPoseAndBlockTraverseParity"));
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError("Failed to invoke updatePlayerPose", e);
+        } finally {
+            server.getPlayerList().remove(player);
+        }
         helper.succeed();
     }
 

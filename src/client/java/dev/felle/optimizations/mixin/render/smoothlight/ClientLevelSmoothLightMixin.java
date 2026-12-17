@@ -2,6 +2,7 @@ package dev.felle.optimizations.mixin.render.smoothlight;
 
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import dev.felle.optimizations.core.WorkloadCounters;
 import java.util.Deque;
 import net.minecraft.client.multiplayer.ClientLevel;
 import org.spongepowered.asm.mixin.Final;
@@ -18,7 +19,7 @@ import org.spongepowered.asm.mixin.Shadow;
  */
 @Mixin(ClientLevel.class)
 public abstract class ClientLevelSmoothLightMixin {
-    private static final int MIN_TASKS_PER_FRAME = 10;
+    private static final int MIN_TASKS_PER_FRAME = 2;
     private static final int HEAVY_BACKLOG_THRESHOLD = 500;
     private static final long NORMAL_BUDGET_NANOS = 1_500_000L;
     private static final long BACKLOG_BUDGET_NANOS = 3_000_000L;
@@ -41,5 +42,6 @@ public abstract class ClientLevelSmoothLightMixin {
                 break;
             }
         }
+        if (WorkloadCounters.DETAIL) WorkloadCounters.LIGHT_TASKS.add(ran);
     }
 }

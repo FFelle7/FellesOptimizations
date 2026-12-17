@@ -12,11 +12,139 @@ public final class CoreTests {
     public static void main(String[] args) throws Exception {
         TestSupport t = new TestSupport("Core");
 
+        t.test("ordered expiry matches full scans, including strict ties, movement and invalidation", () -> {
+            var a = new it.unimi.dsi.fastutil.longs.Long2ReferenceLinkedOpenHashMap<Long>();
+            var b = new it.unimi.dsi.fastutil.longs.Long2ReferenceLinkedOpenHashMap<Long>();
+            var rng = new java.util.Random(889);
+            long time = 0;
+            for (int step=0; step<2000; step++) {
+                for (int j=0; j<32; j++) {
+                    long pos = rng.nextInt(1024);
+                    if (rng.nextInt(10)==0) { a.remove(pos); b.remove(pos); continue; }
+                    if (a.getAndMoveToLast(pos)==null && a.size()>=512) a.removeFirst();
+                    if (b.getAndMoveToLast(pos)==null && b.size()>=512) b.removeFirst();
+                    Long stamp = time;
+                    a.putAndMoveToLast(pos,stamp);
+                    b.putAndMoveToLast(pos,stamp);
+                }
+                if (step%101==0) time+=5_000_000_000L;
+                else if (step%139==0) time+=6_000_000_000L;
+                else time+=rng.nextInt(3)*10_000_000L;
+                long now = time;
+                boolean changed = a.values().removeIf(t0 -> now > t0+5_000_000_000L);
+                int removed = OrderedExpiry.drain(b.values(), t0 -> now > t0+5_000_000_000L);
+                check(changed == (removed>0) && a.equals(b) &&
+                    java.util.Arrays.equals(a.keySet().toLongArray(), b.keySet().toLongArray()), "map state " + step);
+            }
+            check(!OrderedExpiry.safe(-1) && !OrderedExpiry.safe(Long.MAX_VALUE-1), "clock guard");
+        });
+
+        t.test("experimental eligibility reports the actual ownership gate", () -> {
+            var mods = Set.of("lithium","starlight","vmp");
+            for (String key : List.of("fast_enchantment_iter","empty_section_collision","shared_chunk_sections",
+                    "cow_light_storage","shared_chunk_light","bulk_palette_write","directional_chunk_send"))
+                check(ExperimentalOwnership.blocked(key,mods::contains,false)!=null,key);
+            check(ExperimentalOwnership.blocked("parallel_worldgen",mods::contains,false,4)!=null,"<=4 core integrated blocked");
+            check(ExperimentalOwnership.blocked("parallel_worldgen",mods::contains,false,6)==null,"6+ core integrated allowed");
+            check(ExperimentalOwnership.blocked("parallel_worldgen",mods::contains,true,2)==null,"dedicated");
+            check(ExperimentalOwnership.blocked("fast_worldgen","c2me"::equals,true)!=null,"worldgen gate");
+            check(ExperimentalOwnership.blocked("gpu_instanced_models",mods::contains,false)==null,"unrelated renderer");
+        });
+
+        t.test("stable plane order preserves full quad bytes, barriers and input positions", () -> {
+            var sorter = new TerrainPlanes();
+            for (int face=0;face<7;face++) {
+                int[] planes = {0,16,5,5,8,2,14};
+                int[] order = face==6 ? new int[]{0,1,2,3,4,5,6}
+                    : face<3 ? new int[]{1,2,3,0,4,6,5} : new int[]{0,2,3,1,4,5,6};
+                int[] segments = new int[14];
+                segments[4]=28;
+                segments[5]=face;
+                byte[] original = new byte[7*80];
+                new java.util.Random(face).nextBytes(original);
+                var buf = java.nio.ByteBuffer.wrap(original).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                for (int i=0;i<7;i++) for (int j=0;j<4;j++) {
+                    int p=80*i+20*j, shift=face%3*10;
+                    int q=(planes[i]+8)*32768+(i==4 && j==3?1:0);
+                    buf.putInt(p,(q>>>10)<<shift);
+                    buf.putInt(p+4,(q&1023)<<shift);
+                }
+                var direct = java.nio.ByteBuffer.allocateDirect(original.length).order(buf.order());
+                direct.put(0,original);
+                segments[4]++;
+                check(sorter.order(direct,segments)<0 && direct.equals(buf),"reject malformed");
+                segments[4]--;
+                check(sorter.order(direct,segments)>=0 && direct.position()==0,"input position");
+                for (int i=0;i<7;i++) for (int j=0;j<80;j++)
+                    check(direct.get(i*80+j)==original[order[i]*80+j],"quad bytes "+face);
+                check(sorter.order(direct,segments)==0,"idempotence");
+            }
+        });
+
+        t.test("indirect command layout, valid unsigned limits and malformed offsets", () -> {
+            var dst=java.nio.ByteBuffer.allocate(40).order(java.nio.ByteOrder.nativeOrder());
+            check(TerrainCommands.append(dst,24L,60,-4),"admit");
+            check(!TerrainCommands.append(dst,3L,6,0) && !TerrainCommands.append(dst,1L<<34,6,0),"alignment and overflow");
+            check(!TerrainCommands.append(dst,-4L,6,0) && !TerrainCommands.append(dst,4L,-6,0),"negative");
+            check(TerrainCommands.append(dst,0x3fffffffcL,12,23),"unsigned");
+            check(!TerrainCommands.append(dst,0L,0,0),"bounds");
+            dst.flip();
+            for (int value:new int[]{60,1,6,-4,0,12,1,-1,23,0}) check(dst.getInt()==value,"field");
+        });
+
+        t.test("Sodium provides Indium on 26.3 without a second renderer", () -> {
+            check(!ShortIndexLayout.external("indium", "sodium"), "verified self-alias");
+            check(ShortIndexLayout.external("indium", "indium"), "separate Indium");
+            check(ShortIndexLayout.external("indium", "unknown"), "another provider");
+            check(ShortIndexLayout.external("indium", null), "missing provider");
+            check(ShortIndexLayout.external("iris", "sodium"), "unrelated claim");
+        });
+
+        t.test("shared short terrain indices preserve order through 65535 and reject unsafe batches", () -> {
+            var buf=java.nio.ByteBuffer.allocate(ShortIndexLayout.BYTES).order(java.nio.ByteOrder.nativeOrder());
+            ShortIndexLayout.encode(buf);
+            check(buf.position()==0 && buf.remaining()==196608,"whole upload");
+            var words=buf.asShortBuffer();
+            int[] diagonal={0,1,2,2,3,0};
+            for (int q=0;q<16384;q++) for (int j=0;j<6;j++)
+                check(Short.toUnsignedInt(words.get(6*q+j))==4*q+diagonal[j],"triangle order");
+            check(ShortIndexLayout.allowed(98304,false,false),"exact maximum");
+            check(!ShortIndexLayout.allowed(98304,false,true),"fixed sentinel");
+            check(ShortIndexLayout.allowed(98298,false,true),"fixed-safe upper bound");
+            check(!ShortIndexLayout.allowed(98310,false,false),"overflow");
+            check(!ShortIndexLayout.allowed(6,true,false),"programmable sentinel");
+            var plan=new ShortIndexLayout();
+            plan.put(0,98304,200000,0);
+            plan.put(1,6,0,0);
+            check(plan.covers(2,98304) && plan.indices()==98310,"maximum per draw");
+            check(!plan.covers(1,98304) && !plan.covers(2,6),"host agreement");
+            plan.put(0,6,0,1);
+            check(!plan.covers(1,6),"nonzero byte offset needs native INT");
+            plan.put(0,6,0,0);
+            plan.put(2,6,4,0);
+            check(!plan.covers(2,6),"slot gap");
+            plan.put(0,7,0,0);
+            check(!plan.covers(1,7),"incomplete quad");
+            plan.put(0,6,-1,0);
+            check(!plan.covers(1,6),"unsafe base");
+            plan.put(0,6,0,0);
+            check(plan.covers(1,6),"valid refill");
+            var pending=new ShortIndexLayout.Pending();
+            pending.arm(60);
+            check(pending.finish(false)==60 && pending.finish(false)==0,"normal return counted once");
+            pending.arm(24);
+            check(pending.abort() && pending.finish(false)==0 && !pending.abort(),"failed draw never counted");
+            pending.arm(18);
+            check(pending.finish(true)==0 && pending.finish(false)==0,"interrupted draw excluded");
+            pending.arm(-1);
+            check(pending.finish(false)==-1 && !pending.abort(),"native fallback only");
+        });
+
         t.test("default policy requires explicit qualification", () -> {
             FeatureConfig c = FeatureConfig.parse("{}", false);
             check(!c.enabled(Feature.builder("a", Tier.SAFE).build()), "unreviewed SAFE stays off");
             for (Feature feature : Features.ALL) {
-                check(c.enabled(feature) == feature.internal, "fresh defaults: " + feature.id);
+                check(c.enabled(feature) == FeatureConfig.losslessDefault(feature), "fresh defaults: " + feature.id);
             }
             check(c.enabled(Features.DIAGNOSTICS), "diagnostics available");
             check(!c.enabled(Feature.builder("b", Tier.VISUAL).build()), "visual off");
@@ -36,20 +164,32 @@ public final class CoreTests {
             check(!c.enabled(Features.ITEM_BACKFACE_CULLING), "defaults used");
         });
 
-        t.test("experimental beta flags default off, load per key, and survive a save round trip", () -> {
+        t.test("promoted lossless flags default on and remain opt-out; opt-in beta flags default off", () -> {
             ExperimentalFlags.loadFromConfig(FeatureConfig.parse("{}", false).experimental());
-            check(!ExperimentalFlags.anyEnabled(), "no experimental flag on by default");
-            FeatureConfig c = FeatureConfig.parse("{\"experimental\":{\"gpu_instanced_items\":true,\"packed_totem_particles\":true,"
-                + "\"gpu_instanced_particles\":true,\"direct_packed_particle_bridge\":false,\"gpu_instanced_models\":\"yes\"}}", false);
+            check(ExperimentalFlags.cowLightStorage() && ExperimentalFlags.directionalChunkSend()
+                && ExperimentalFlags.smoothLightUpdates() && ExperimentalFlags.fastWorldgen()
+                && ExperimentalFlags.parallelWorldgen()
+                && ExperimentalFlags.emptySectionCollision() && ExperimentalFlags.smoothAutosave()
+                && ExperimentalFlags.gpuInstancedItems() && ExperimentalFlags.gpuInstancedModels()
+                && ExperimentalFlags.gpuInstancedParticles()
+                && ExperimentalFlags.anyPackedParticles() && ExperimentalFlags.directPackedParticleBridge()
+                && ExperimentalFlags.fastEnchantmentIter() && ExperimentalFlags.bulkPaletteWrite(),
+                "promoted lossless optimizations default on");
+            check(!ExperimentalFlags.sharedChunkLight(),
+                "opt-in experimental flags default off");
+            FeatureConfig c = FeatureConfig.parse("{\"experimental\":{\"gpu_instanced_items\":false,\"packed_totem_particles\":true,"
+                + "\"packed_crit_particles\":false,\"gpu_instanced_particles\":true,\"direct_packed_particle_bridge\":false,\"gpu_instanced_models\":\"yes\","
+                + "\"cow_light_storage\":false,\"fast_worldgen\":false}}", false);
             ExperimentalFlags.loadFromConfig(c.experimental());
-            check(ExperimentalFlags.gpuInstancedItems(), "items on");
-            check(!ExperimentalFlags.gpuInstancedModels(), "junk value ignored");
+            check(!ExperimentalFlags.gpuInstancedItems(), "items opt-out");
+            check(ExperimentalFlags.gpuInstancedModels(), "junk value keeps promoted default");
+            check(!ExperimentalFlags.cowLightStorage() && !ExperimentalFlags.fastWorldgen(), "promoted flags honor explicit false");
             check(ExperimentalFlags.packedTotemParticles() && !ExperimentalFlags.packedCritParticles(), "per-type packed toggles");
             check(!ExperimentalFlags.directPackedParticleBridge(), "bridge individually disabled");
             String saved = c.toJson(java.util.List.of());
             check(saved.contains("\"experimental\"") && saved.contains("\"packed_totem_particles\": true"), "experimental block preserved on save");
             ExperimentalFlags.resetForTests();
-            check(!ExperimentalFlags.anyEnabled(), "reset");
+            check(ExperimentalFlags.gpuInstancedModels() && ExperimentalFlags.gpuInstancedItems() && ExperimentalFlags.cowLightStorage(), "reset restores defaults");
         });
 
         t.test("broken file is kept as .broken", () -> {
@@ -289,6 +429,7 @@ public final class CoreTests {
             check(!Boot.restoreBeforeLossless(), "no undo against the wrong file");
             check(Files.readString(backup).equals(previous), "snapshot preserved");
         });
+        AquiferRankChecks.register(t);
         t.finish();
     }
 }

@@ -72,7 +72,10 @@ public abstract class FastClimateParameterListMixin<T> implements FastClimatePar
     @SuppressWarnings("unchecked")
     private FastClimateTree<T> fellesopt$getOrBuildTree() {
         FastClimateTree<T> tree = this.fellesopt$fastTree;
-        if (tree != null || this.fellesopt$initAttempted) return tree;
+        if (tree != null) return tree;
+        // Publication can finish between these two volatile reads. Completion
+        // makes the published tree visible only to a subsequent read.
+        if (this.fellesopt$initAttempted) return this.fellesopt$fastTree;
         synchronized (this) {
             if (this.fellesopt$initAttempted) return this.fellesopt$fastTree;
             fellesopt$initReflect();

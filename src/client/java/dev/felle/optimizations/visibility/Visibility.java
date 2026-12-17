@@ -4,6 +4,8 @@ import dev.felle.optimizations.core.Features;
 import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet;
+import java.util.ArrayList;
+import java.util.BitSet;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -79,21 +81,34 @@ public final class Visibility {
     private static void snapshot(LevelChunk chunk) {
         int cx = chunk.getPos().x(), cz = chunk.getPos().z();
         LevelChunkSection[] sections = chunk.getSections();
-        for (int i = 0; i < sections.length && !overflow; i++) {
-            int sy = chunk.getSectionYFromSectionIndex(i);
+        if (sections.length == 0) {
+            SNAPSHOTTED.add(chunk.getPos().pack());
+            return;
+        }
+        // Capture the entire column before publishing it. Only private palette copies
+        // and uniform flags cross to the worker, never the chunk or its sections.
+        var mixed = new ArrayList<PalettedContainer<BlockState>>(sections.length);
+        var solid = new BitSet(sections.length);
+        int[] sectionY = new int[sections.length];
+        long reservation = 0;
+        for (int i = 0; i < sections.length; i++) {
+            sectionY[i] = chunk.getSectionYFromSectionIndex(i);
             LevelChunkSection section = sections[i];
             if (section == null || section.hasOnlyAir() || !section.maybeHas(BlockState::isSolidRender)) {
-                overflow |= !SERVICE.submit(v -> v.setSection(cx, sy, cz, null));
-                continue;
+                mixed.add(null);
+            } else if (!section.maybeHas(state -> !state.isSolidRender())) {
+                solid.set(i);
+                mixed.add(null);
+            } else {
+                mixed.add(section.getStates().copy());
+                reservation += SNAPSHOT_RESERVATION;
             }
-            if (!section.maybeHas(state -> !state.isSolidRender())) {
-                overflow |= !SERVICE.submit(v -> v.setSection(cx, sy, cz, OcclusionVolume.ALL_SOLID));
-                continue;
-            }
-            // Copy on the render thread; the worker reads only its private copy.
-            PalettedContainer<BlockState> copy = section.getStates().copy();
-            overflow |= !SERVICE.submit(v -> v.setSection(cx, sy, cz, solidBits(copy)), SNAPSHOT_RESERVATION);
         }
+        overflow |= !SERVICE.submitColumn(sections.length, reservation, (volume, i) -> {
+            PalettedContainer<BlockState> copy = mixed.get(i);
+            long[] bits = copy != null ? solidBits(copy) : solid.get(i) ? OcclusionVolume.ALL_SOLID : null;
+            volume.setSection(cx, sectionY[i], cz, bits);
+        });
         if (!overflow) SNAPSHOTTED.add(chunk.getPos().pack());
     }
 
@@ -134,6 +149,7 @@ public final class Visibility {
     public static void endExtraction() {
         if (!Features.VISIBILITY.active()) return;
         boolean needed = Features.ENTITY_CULLING.active() || Features.BLOCK_ENTITY_CULLING.active() || Features.PARTICLE_CULLING.active();
+        if (needed && dev.felle.optimizations.compat.FakeHaxCompat.cullingInhibited()) needed = false;
         if (!needed && capturing) {
             SERVICE.clear();
             SNAPSHOTTED.clear();

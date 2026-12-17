@@ -132,8 +132,7 @@ public final class PerformancePreset {
                 && feature != Features.MAP_COLOR_UPDATES && feature != Features.IDLE_FURNACE;
             // Keep blocked features unchanged on Optimize, but still allow Undo to restore their saved configuration.
             entries.add(entry("feature." + feature.id, available || feature.runtimeEnabled(), () -> Boot.configured(feature), on -> {
-                Boot.persist(feature, on);
-                feature.setRuntimeEnabled(on);
+                if (Boot.tryPersist(feature, on)) feature.setRuntimeEnabled(on);
             }, Boolean::valueOf));
         }
         for (var setting : Setting.ALL) entries.add(entry("setting." + setting.key, p.value(setting), setting::get,
@@ -171,8 +170,7 @@ public final class PerformancePreset {
             }
             if (target && (!feature.gateOpen() || feature.failure() != null)) target = Boot.configured(feature);
             result.add(entry("feature." + feature.id, target, () -> Boot.configured(feature), on -> {
-                Boot.persist(feature, on);
-                feature.setRuntimeEnabled(on);
+                if (Boot.tryPersist(feature, on)) feature.setRuntimeEnabled(on);
             }, Boolean::valueOf));
         }
         for (EffectSetting setting : EffectSetting.ALL) {

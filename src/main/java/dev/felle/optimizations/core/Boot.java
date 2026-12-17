@@ -19,9 +19,9 @@ public final class Boot {
 
     private static boolean done;
     private static boolean safeMode;
-    private static boolean configWritable;
+    private static volatile boolean configWritable;
     private static Path configFile;
-    private static FeatureConfig config;
+    private static volatile FeatureConfig config;
     private static CrashGuard crashGuard;
     private static volatile Set<String> disabledParticles = Set.of();
 
@@ -156,7 +156,7 @@ public final class Boot {
         if (!config.matchesMigrationBackup(identity) && !(confirmLegacy && legacy)) return false;
         FeatureConfig saved = FeatureConfig.parseSnapshot(bytes);
         if (saved.hasLosslessMigration()) return false;
-        if (!legacy) saved = config.undoMigration(saved);
+        saved = config.undoMigration(saved);
         // Confirming anonymous FO preferences must never authorize an unrelated graphics snapshot on restart.
         saved.bindMigrationBackup(legacy ? "none" : identity);
         saved.markLosslessMigration();
@@ -174,22 +174,59 @@ public final class Boot {
 
     public static CrashGuard crashGuard() { return crashGuard; }
 
-    /** Stores a user change from the options page or a command, then saves the file. */
-    public static synchronized void persist(Feature feature, boolean on) {
-        if (config == null) return;
-        config.set(feature.id, on);
-        saveExtras();
+    /** For live controls. Never read or hash files during rendering. */
+    public static String settingsProblem() {
+        if (safeMode) return "Safe mode is active. Restart normally to change performance settings.";
+        if (config == null || !configWritable)
+            return "Saving is paused. Check fellesoptimizations.json for edits or write restrictions, then restart.";
+        return null;
+    }
+
+    /** Call under the boot lock. A rejected write must not become the next displayed or saved value. */
+    private static boolean commit(java.util.function.Consumer<FeatureConfig> edit) {
+        if (settingsProblem() != null) return false;
+        FeatureConfig next = config.copyForEdit();
+        edit.accept(next);
+        try {
+            next.saveReplacing(configFile, config);
+            config = next;
+            return true;
+        } catch (IOException | RuntimeException e) {
+            configWritable = false;
+            LOG.warn("FellesOptimizations: could not save {}. Further writes paused until restart.", configFile, e);
+            return false;
+        }
+    }
+
+    public static void persist(Feature feature, boolean on) { tryPersist(feature, on); }
+
+    public static synchronized boolean tryPersist(Feature feature, boolean on) {
+        return commit(next -> next.set(feature.id, on));
+    }
+
+    public static boolean storagePreference() {
+        FeatureConfig saved = config;
+        return saved != null && saved.storagePreference();
+    }
+
+    /** Never mutate the allocator on a live device. Startup gates still own the next decision. */
+    public static synchronized boolean tryPersistStorage(boolean enabled) {
+        return commit(next -> next.storagePreference(enabled));
     }
 
     public static boolean configured(Feature feature) { return config == null ? FeatureConfig.losslessDefault(feature) : config.enabled(feature); }
 
-    /** Changes a number setting now and saves it. Returns the stored (clamped) value. */
+    /** Retain the original signatures for existing callers. Checked callers can report rejected saves. */
     public static synchronized int persistSetting(Setting setting, int value) {
-        int stored = setting.set(value);
-        if (config == null) return stored;
-        config.setSetting(setting.key, stored);
-        saveExtras();
-        return stored;
+        tryPersistSetting(setting, value);
+        return setting.get();
+    }
+
+    public static synchronized boolean tryPersistSetting(Setting setting, int value) {
+        int stored = setting.clamp(value);
+        if (!commit(next -> next.setSetting(setting.key, stored))) return false;
+        setting.set(stored);
+        return true;
     }
 
     /** The directory holding {@code fellesoptimizations.json}, or null before boot. */
@@ -200,38 +237,31 @@ public final class Boot {
     public static Set<String> disabledParticles() { return disabledParticles; }
 
     public static synchronized void replaceDisabledParticles(Set<String> ids) {
-        if (config != null) {
-            for (String id : disabledParticles) config.setParticle(id, true);
-            for (String id : ids) config.setParticle(id, false);
-        }
-        disabledParticles = Set.copyOf(ids);
-        saveExtras();
+        Set<String> selected = Set.copyOf(ids);
+        if (commit(next -> {
+            for (String id : next.disabledParticles()) next.setParticle(id, true);
+            for (String id : selected) next.setParticle(id, false);
+        })) disabledParticles = selected;
     }
 
     public static boolean particleEnabled(String id) { return !disabledParticles.contains(id); }
     public static boolean hasDisabledParticles() { return !disabledParticles.isEmpty(); }
 
-    public static synchronized void persistParticle(String id, boolean on) {
-        Set<String> next = new HashSet<>(disabledParticles);
-        if (on) next.remove(id); else next.add(id);
-        disabledParticles = Set.copyOf(next);
-        if (config == null) return;
-        config.setParticle(id, on);
-        saveExtras();
+    public static void persistParticle(String id, boolean on) { tryPersistParticle(id, on); }
+
+    public static synchronized boolean tryPersistParticle(String id, boolean on) {
+        Set<String> selected = new HashSet<>(disabledParticles);
+        if (on) selected.remove(id); else selected.add(id);
+        if (!commit(next -> next.setParticle(id, on))) return false;
+        disabledParticles = Set.copyOf(selected);
+        return true;
     }
 
-    public static synchronized void persistEffect(EffectSetting setting, boolean on) {
+    public static void persistEffect(EffectSetting setting, boolean on) { tryPersistEffect(setting, on); }
+
+    public static synchronized boolean tryPersistEffect(EffectSetting setting, boolean on) {
+        if (!commit(next -> next.setEffect(setting, on))) return false;
         setting.set(on);
-        if (config == null) return;
-        config.setEffect(setting, on);
-        saveExtras();
-    }
-
-    private static void saveExtras() {
-        try { if (configWritable && !safeMode) config.saveReplacing(configFile, config); }
-        catch (IOException e) {
-            configWritable = false;
-            LOG.warn("FellesOptimizations: could not save {}. Further writes paused until restart.", configFile, e);
-        }
+        return true;
     }
 }

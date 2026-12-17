@@ -3,7 +3,7 @@ package dev.felle.optimizations.render.particle;
 import dev.felle.optimizations.render.ParticleLightCache;
 import dev.felle.optimizations.render.gpu.GpuInstancedItemRenderer;
 import dev.felle.optimizations.render.gpu.InstancedParticlePipeline;
-import java.lang.reflect.Method;
+import dev.felle.optimizations.render.gpu.SodiumGpuCompat;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.List;
@@ -58,16 +58,6 @@ public final class PackedCombatParticles {
     private static final double STOP_EPSILON = (double) 1.0E-5F; // Exact MC Particle.move float->double constant
     private static final int FULL_BRIGHT = 15728880; // 0xF000F0
 
-    private static final Method SODIUM_MARK_SPRITE_ACTIVE = resolveSodiumSpriteTracker();
-
-    private static Method resolveSodiumSpriteTracker() {
-        try {
-            Class<?> cls = Class.forName("net.caffeinemc.mods.sodium.api.texture.SpriteUtil");
-            return cls.getMethod("markSpriteActive", TextureAtlasSprite.class);
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
 
     private int capacity;
     private int count;
@@ -374,7 +364,6 @@ public final class PackedCombatParticles {
         double pt = partialTick;
         boolean useLightCache = ParticleLightCache.active(level);
         BlockPos.MutableBlockPos pos = scratchPos;
-        Method markSprite = SODIUM_MARK_SPRITE_ACTIVE;
 
         for (int i = 0; i < n; i++) {
             byte k = kind[i];
@@ -383,11 +372,11 @@ public final class PackedCombatParticles {
 
             double px = x[i], py = y[i], pz = z[i];
             if (!frustum.pointInFrustum(px, py, pz)) continue;
+            if (dev.felle.optimizations.culling.ParticleCulling.inFrame()
+                    && dev.felle.optimizations.culling.ParticleCulling.hidden(px, py, pz)) continue;
             TextureAtlasSprite sprite = sprites[i];
             if (sprite == null) continue;
-            if (markSprite != null) {
-                try { markSprite.invoke(null, sprite); } catch (Throwable ignored) {}
-            }
+            SodiumGpuCompat.markSpriteActive(sprite);
             float rx = (float) (Mth.lerp(pt, xo[i], px) - camX);
             float ry = (float) (Mth.lerp(pt, yo[i], py) - camY);
             float rz = (float) (Mth.lerp(pt, zo[i], pz) - camZ);
@@ -422,7 +411,6 @@ public final class PackedCombatParticles {
         double pt = partialTick;
         boolean useLightCache = ParticleLightCache.active(level);
         BlockPos.MutableBlockPos pos = scratchPos;
-        Method markSprite = SODIUM_MARK_SPRITE_ACTIVE;
 
         int written = 0;
         int off = offsetBytes;
@@ -433,11 +421,11 @@ public final class PackedCombatParticles {
 
             double px = x[i], py = y[i], pz = z[i];
             if (!frustum.pointInFrustum(px, py, pz)) continue;
+            if (dev.felle.optimizations.culling.ParticleCulling.inFrame()
+                    && dev.felle.optimizations.culling.ParticleCulling.hidden(px, py, pz)) continue;
             TextureAtlasSprite sprite = sprites[i];
             if (sprite == null) continue;
-            if (markSprite != null) {
-                try { markSprite.invoke(null, sprite); } catch (Throwable ignored) {}
-            }
+            SodiumGpuCompat.markSpriteActive(sprite);
 
             float rx = (float) (Mth.lerp(pt, xo[i], px) - camX);
             float ry = (float) (Mth.lerp(pt, yo[i], py) - camY);

@@ -23,6 +23,8 @@ public final class ParticleCulling {
     static final double NEAR_DISTANCE = 3.0;
     private static final byte UNKNOWN = 0, VISIBLE = 1, HIDDEN = 2;
 
+    // Owned by the render thread. A frame admitted with no geometry is distinct from a skipped frame.
+    public static long attemptedFrames, admittedFrames, inhibitedFrames, alternatePasses;
     private static boolean inFrame;
     private static double camX, camY, camZ;
     private static long frameMillis;
@@ -43,11 +45,12 @@ public final class ParticleCulling {
         inFrame = false;
         if (!Features.PARTICLE_CULLING.active()) return;
         try {
-            if (IrisCompat.alternateEntityPass()) return;
+            attemptedFrames++;
+            if (IrisCompat.alternateEntityPass()) { alternatePasses++; return; }
             tested = culled = 0;
             frameCells.clear();
             culledCells.clear();
-            if (FakeHaxCompat.cullingInhibited()) return;
+            if (FakeHaxCompat.cullingInhibited()) { inhibitedFrames++; return; }
             var level = Minecraft.getInstance().level;
             if (level == null || camera == null) return;
             Visibility.trackLevel(level);
@@ -57,10 +60,13 @@ public final class ParticleCulling {
             frameMillis = System.nanoTime() / 1_000_000L;
             Visibility.service().setCamera(camX, camY, camZ);
             inFrame = !level.getBlockState(BlockPos.containing(pos)).isSolidRender();
+            if (inFrame) admittedFrames++;
         } catch (Throwable t) {
             Features.PARTICLE_CULLING.fail("beginFrame", t);
         }
     }
+
+    public static boolean inFrame() { return inFrame; }
 
     /** True when a particle at this position, already inside the frustum, may be skipped. */
     public static boolean hidden(double x, double y, double z) {

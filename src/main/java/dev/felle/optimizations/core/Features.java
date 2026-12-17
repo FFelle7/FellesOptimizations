@@ -88,7 +88,6 @@ public final class Features {
     /** Invisible, empty armour stands with a visible name (holograms) submit only their name tag. */
     public static final Feature HOLOGRAM_FAST_PATH = Feature.builder("hologram_fast_path", Tier.SAFE)
         .description("Invisible, empty armour stands showing a name (holograms) draw only that name, skipping the model work.")
-        .requires(ENTITY_CULLING)
         .runtimeSwitchable()
         .build();
 
@@ -115,6 +114,8 @@ public final class Features {
     /** Particles reuse compatible base light values within one extraction. */
     public static final Feature PARTICLE_LIGHT_CACHE = Feature.builder("particle_light_cache", Tier.SAFE)
         .description("Shares base light lookups at the same block within a particle extraction.")
+        // The cache already rejects these lighting owners. Avoid installing unreachable hot-loop wrappers.
+        .conflicts("fellesvisuals", "lambdynlights")
         .mixins("render.particlelight")
         .runtimeSwitchable()
         .build();

@@ -2,11 +2,14 @@ package dev.felle.optimizations.mixin.server.worldgen;
 
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import dev.felle.optimizations.sim.TrackedBitStorage;
+import dev.felle.optimizations.sim.worldgen.FourBitStorage;
 import dev.felle.optimizations.sim.worldgen.WorldgenOptimizations;
 import java.util.Arrays;
 import net.minecraft.util.BitStorage;
 import net.minecraft.util.SimpleBitStorage;
 import net.minecraft.util.ZeroBitStorage;
+import net.minecraft.world.level.chunk.HashMapPalette;
 import net.minecraft.world.level.chunk.Palette;
 import net.minecraft.world.level.chunk.PaletteResize;
 import net.minecraft.world.level.chunk.PalettedContainer;
@@ -38,6 +41,8 @@ public abstract class FastPalettedReencodeMixin {
         ThreadLocal.withInitial(() -> new int[BIOME_SECTION_SIZE]);
     @Unique private static final ThreadLocal<int[]> FELLESOPT_REMAP =
         ThreadLocal.withInitial(() -> new int[MAX_REMAP_PALETTE+1]);
+    @Unique private static final ThreadLocal<long[]> FELLESOPT_PACK_WORDS =
+        WorldgenOptimizations.FOUR_BIT_REQUESTED ? ThreadLocal.withInitial(() -> new long[256]) : null;
 
     @Unique
     private static boolean fellesopt$stockPalette(Palette<?> palette) {
@@ -47,6 +52,70 @@ public abstract class FastPalettedReencodeMixin {
                  "net.minecraft.world.level.chunk.GlobalPalette", "net.minecraft.world.level.chunk.SingleValuePalette" -> true;
             default -> false;
         };
+    }
+
+    // Called inside WG-7's existing reentry guard. In 26.3 pack() owns the container and
+    // passes an empty HashMapPalette. unpack() uses a different source palette.
+    @Unique
+    private static <T> boolean fellesopt$tryFourBitPack(BitStorage storage, Palette<T> src, Palette<T> dst,
+                                                        PaletteResize<T> noResize, int[] out, int[] remap) {
+        if (out.length != BLOCK_SECTION_SIZE || storage.getBits() != 4 || dst.getClass() != HashMapPalette.class
+            || !src.getClass().getName().equals("net.minecraft.world.level.chunk.LinearPalette")
+            || dst.getSize() != 0 || src.getSize() < 1 || src.getSize() > 16) return false;
+        if (!(storage instanceof TrackedBitStorage tracked)) {
+            WorldgenOptimizations.FOUR_BIT_UNAVAILABLE.increment();
+            return false;
+        }
+        if (tracked.fellesopt$rawExposed()) {
+            WorldgenOptimizations.FOUR_BIT_ALIAS.increment();
+            return false;
+        }
+        if (!(storage instanceof FourBitStorage access)) {
+            WorldgenOptimizations.FOUR_BIT_UNAVAILABLE.increment();
+            return false;
+        }
+        long[] words = FELLESOPT_PACK_WORDS.get();
+        if (!access.fellesopt$copyFourBitWords(words)) {
+            WorldgenOptimizations.FOUR_BIT_UNAVAILABLE.increment();
+            return false;
+        }
+        // Cheap admission screen only. The sample never substitutes for validating or
+        // decoding the rest of the section. Compare adjacent nibbles, ignoring the top gap.
+        int uniform = 0;
+        for (int w = 0; w < 256; w += 17) {
+            long word = words[w];
+            if (((word ^ (word >>> 4)) << 4) == 0) uniform++;
+        }
+        if (uniform < 8) {
+            WorldgenOptimizations.FOUR_BIT_SPARSE.increment();
+            return false;
+        }
+        // No fallback after the first destination mutation. Every represented ID,
+        // including a malformed ID, reaches src.valueFor in first-appearance order.
+        Arrays.fill(remap, 0, 16, -1);
+        int uniformWords = 0;
+        for (int w = 0; w < 256; ) {
+            int start = w;
+            long word = words[w++];
+            if (((word ^ (word >>> 4)) << 4) == 0) {
+                int id = (int) word & 15;
+                int mapped = remap[id];
+                if (mapped < 0) remap[id] = mapped = dst.idFor(src.valueFor(id), noResize);
+                while (w < 256 && words[w] == word) w++;
+                uniformWords += w - start;
+                Arrays.fill(out, start << 4, w << 4, mapped);
+            } else {
+                for (int pos = start << 4, end = w << 4; pos < end; pos++) {
+                    int id = (int) word & 15;
+                    int mapped = remap[id];
+                    if (mapped < 0) remap[id] = mapped = dst.idFor(src.valueFor(id), noResize);
+                    out[pos] = mapped;
+                    word >>>= 4;
+                }
+            }
+        }
+        WorldgenOptimizations.FOUR_BIT_UNIFORM_WORDS.add(uniformWords);
+        return true;
     }
 
     @WrapMethod(method = "reencodeContents")
@@ -71,6 +140,9 @@ public abstract class FastPalettedReencodeMixin {
             PaletteResize<T> noResize=PaletteResize.noResizeExpected();
             if (storage instanceof ZeroBitStorage) {
                 Arrays.fill(out,dst.idFor(src.valueFor(0),noResize));
+            } else if (WorldgenOptimizations.FOUR_BIT_REQUESTED
+                    && fellesopt$tryFourBitPack(storage, src, dst, noResize, out, remap)) {
+                WorldgenOptimizations.FOUR_BIT_SECTIONS.increment();
             } else {
                 storage.unpack(out);
                 int domain=src.getSize();
