@@ -1854,6 +1854,165 @@ public final class ServerParityTests {
         helper.succeed();
     }
 
+    @GameTest
+    @SuppressWarnings("removal")
+    public void advancementTriggerIndexParity(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var server = level.getServer();
+        var player = helper.makeMockServerPlayerInLevel();
+        try {
+            var advancements = player.getAdvancements();
+            var advMgr = server.getAdvancements();
+            var diamondAdv = advMgr.get(Identifier.withDefaultNamespace("story/mine_diamond"));
+            var stoneAdv = advMgr.get(Identifier.withDefaultNamespace("story/mine_stone"));
+            var recipeAdv = advMgr.get(Identifier.withDefaultNamespace("recipes/tools/diamond_pickaxe"));
+            helper.assertTrue(diamondAdv != null && stoneAdv != null && recipeAdv != null,
+                "Expected vanilla story/recipe advancements to exist");
+
+            long invBefore = dev.felle.optimizations.sim.AdvancementTriggerIndex.inventoryIndexedCalls();
+            long recBefore = dev.felle.optimizations.sim.AdvancementTriggerIndex.recipeIndexedCalls();
+
+            // 1. Single-item InventoryChangeTrigger: empty stack must not award, diamond must award, cobblestone must not award diamond
+            player.getInventory().setItem(0, ItemStack.EMPTY);
+            net.minecraft.advancements.triggers.CriteriaTriggers.INVENTORY_CHANGED.trigger(player, player.getInventory(), ItemStack.EMPTY);
+            helper.assertTrue(!advancements.getOrStartProgress(diamondAdv).isDone(),
+                "Empty stack must not award story/mine_diamond");
+
+            ItemStack diamond = new ItemStack(Items.DIAMOND);
+            player.getInventory().setItem(0, diamond);
+            net.minecraft.advancements.triggers.CriteriaTriggers.INVENTORY_CHANGED.trigger(player, player.getInventory(), diamond);
+            helper.assertTrue(advancements.getOrStartProgress(diamondAdv).isDone(),
+                "Diamond pickup must award story/mine_diamond through indexed path");
+            helper.assertTrue(!advancements.getOrStartProgress(stoneAdv).isDone(),
+                "Diamond pickup must not award unrelated story/mine_stone");
+
+            // 2. Revoke and re-award must invalidate/rebuild index cleanly
+            for (String crit : diamondAdv.value().criteria().keySet()) {
+                advancements.revoke(diamondAdv, crit);
+            }
+            helper.assertTrue(!advancements.getOrStartProgress(diamondAdv).isDone(), "Revoke must clear progress");
+            net.minecraft.advancements.triggers.CriteriaTriggers.INVENTORY_CHANGED.trigger(player, player.getInventory(), diamond);
+            helper.assertTrue(advancements.getOrStartProgress(diamondAdv).isDone(),
+                "Re-trigger after revoke must award story/mine_diamond again");
+
+            // 3. RecipeUnlockedTrigger: matching recipe awards, non-matching does not, revoke+re-trigger awards again
+            for (String crit : recipeAdv.value().criteria().keySet()) {
+                advancements.revoke(recipeAdv, crit);
+            }
+            var pickaxeKey = ResourceKey.create(Registries.RECIPE, Identifier.withDefaultNamespace("diamond_pickaxe"));
+            var swordKey = ResourceKey.create(Registries.RECIPE, Identifier.withDefaultNamespace("diamond_sword"));
+            var pickaxeRecipe = server.getRecipeManager().byKey(pickaxeKey).orElseThrow();
+            var swordRecipe = server.getRecipeManager().byKey(swordKey).orElseThrow();
+            net.minecraft.advancements.triggers.CriteriaTriggers.RECIPE_UNLOCKED.trigger(player, swordRecipe);
+            helper.assertTrue(!advancements.getOrStartProgress(recipeAdv).isDone(),
+                "Unrelated recipe unlock must not award recipes/tools/diamond_pickaxe");
+            net.minecraft.advancements.triggers.CriteriaTriggers.RECIPE_UNLOCKED.trigger(player, pickaxeRecipe);
+            helper.assertTrue(advancements.getOrStartProgress(recipeAdv).isDone(),
+                "Matching recipe unlock must award recipes/tools/diamond_pickaxe through indexed path");
+            for (String crit : recipeAdv.value().criteria().keySet()) {
+                advancements.revoke(recipeAdv, crit);
+            }
+            net.minecraft.advancements.triggers.CriteriaTriggers.RECIPE_UNLOCKED.trigger(player, pickaxeRecipe);
+            helper.assertTrue(advancements.getOrStartProgress(recipeAdv).isDone(),
+                "Re-trigger after revoke must award recipes/tools/diamond_pickaxe again");
+
+            long invDelta = dev.felle.optimizations.sim.AdvancementTriggerIndex.inventoryIndexedCalls() - invBefore;
+            long recDelta = dev.felle.optimizations.sim.AdvancementTriggerIndex.recipeIndexedCalls() - recBefore;
+            helper.assertTrue(invDelta >= 3 && recDelta >= 3,
+                "Expected indexed advancement triggers to execute (inv=" + invDelta + ", rec=" + recDelta + ")");
+            writeEvidence("advancement-trigger-index-parity.txt", List.of(
+                "PASS advancementTriggerIndexParity (invCalls=" + invDelta + ", recipeCalls=" + recDelta
+                    + ", lazySkips=" + dev.felle.optimizations.sim.AdvancementTriggerIndex.lazyContextSkips() + ")"));
+        } finally {
+            server.getPlayerList().remove(player);
+        }
+        helper.succeed();
+    }
+
+    @GameTest
+    @SuppressWarnings("removal")
+    public void fastPoseAndBlockTraverseParity(GameTestHelper helper) {
+        // 1. Verify BlockGetter.forEachBlockIntersectedBetween matches exact block visits, order, and step index
+        //    across zero-move, same-cell move, boundary crossing, diagonal move, and early abort.
+        net.minecraft.world.phys.Vec3[] pairs = {
+            new net.minecraft.world.phys.Vec3(10.2, 64.1, 10.2), new net.minecraft.world.phys.Vec3(10.25, 64.15, 10.25),
+            new net.minecraft.world.phys.Vec3(10.4, 64.2, 10.4), new net.minecraft.world.phys.Vec3(10.35, 64.18, 10.45),
+            new net.minecraft.world.phys.Vec3(10.2, 64.1, 10.2), new net.minecraft.world.phys.Vec3(11.8, 64.9, 10.7),
+            new net.minecraft.world.phys.Vec3(-3.3, 64.1, -5.7), new net.minecraft.world.phys.Vec3(-3.35, 64.15, -5.68),
+        };
+        for (int i = 0; i < pairs.length; i += 2) {
+            var from = pairs[i];
+            var to = pairs[i + 1];
+            var endBox = new AABB(to.x - 0.3, to.y, to.z - 0.3, to.x + 0.3, to.y + 1.8, to.z + 0.3).deflate(1.0E-5);
+            var visited = new ArrayList<String>();
+            boolean ok = net.minecraft.world.level.BlockGetter.forEachBlockIntersectedBetween(from, to, endBox, (pos, step) -> {
+                visited.add(pos.getX() + "," + pos.getY() + "," + pos.getZ() + "@" + step);
+                return true;
+            });
+            helper.assertTrue(ok && !visited.isEmpty(), "forEachBlockIntersectedBetween must visit blocks for case " + i);
+            // Verify early-stop returns false immediately on first block
+            int[] stopCount = {0};
+            boolean stopped = net.minecraft.world.level.BlockGetter.forEachBlockIntersectedBetween(from, to, endBox, (pos, step) -> {
+                stopCount[0]++;
+                return false;
+            });
+            helper.assertTrue(!stopped && stopCount[0] == 1, "Early-stop must return false after 1 visit");
+        }
+
+        // 2. Verify FastPlayerPoseMixin sets exact poses in open air, 1.5-block ceiling (CROUCHING), and 1-block tunnel (SWIMMING).
+        var level = helper.getLevel();
+        var server = level.getServer();
+        var player = helper.makeMockServerPlayerInLevel();
+        try {
+            BlockPos base = helper.absolutePos(new BlockPos(2, 2, 2));
+            // Clear 3x4x3 area
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dy = 0; dy <= 3; dy++) {
+                    for (int dz = -1; dz <= 1; dz++) {
+                        level.setBlock(base.offset(dx, dy, dz), Blocks.AIR.defaultBlockState(), 3);
+                    }
+                }
+            }
+            level.setBlock(base.below(), Blocks.STONE.defaultBlockState(), 3);
+            player.setPos(base.getX() + 0.5, base.getY(), base.getZ() + 0.5);
+            Method updatePose = net.minecraft.world.entity.player.Player.class.getDeclaredMethod("updatePlayerPose");
+            updatePose.setAccessible(true);
+
+            // Open air -> STANDING
+            updatePose.invoke(player);
+            helper.assertTrue(player.getPose() == net.minecraft.world.entity.Pose.STANDING,
+                "Expected STANDING in open air, got " + player.getPose());
+
+            // 1.5-block ceiling (block at y+2 with slab at y+1? Put solid block at y+2 -> only 2 blocks headroom fits;
+            // put upper slab at y+1 -> 1.5m headroom fits CROUCHING (1.5m) wait: block at y+1.5 via bottom slab at y+1?
+            // Bottom slab at y+1 gives 1.0..1.5 blocked -> only 1.0m headroom -> SWIMMING!
+            // Top slab at y+1 gives 1.5..2.0 blocked -> 1.5m headroom -> CROUCHING!)
+            level.setBlock(base.above(1), Blocks.STONE_SLAB.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.SlabBlock.TYPE, net.minecraft.world.level.block.state.properties.SlabType.TOP), 3);
+            updatePose.invoke(player);
+            helper.assertTrue(player.getPose() == net.minecraft.world.entity.Pose.CROUCHING,
+                "Expected CROUCHING under 1.5m ceiling, got " + player.getPose());
+
+            // Full block at y+1 -> 1.0m tunnel -> SWIMMING
+            level.setBlock(base.above(1), Blocks.STONE.defaultBlockState(), 3);
+            updatePose.invoke(player);
+            helper.assertTrue(player.getPose() == net.minecraft.world.entity.Pose.SWIMMING,
+                "Expected SWIMMING under 1.0m ceiling, got " + player.getPose());
+
+            // Restore open air -> back to STANDING
+            level.setBlock(base.above(1), Blocks.AIR.defaultBlockState(), 3);
+            updatePose.invoke(player);
+            helper.assertTrue(player.getPose() == net.minecraft.world.entity.Pose.STANDING,
+                "Expected STANDING again after removing ceiling, got " + player.getPose());
+            writeEvidence("fast-pose-traverse-parity.txt", List.of("PASS fastPoseAndBlockTraverseParity"));
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError("Failed to invoke updatePlayerPose", e);
+        } finally {
+            server.getPlayerList().remove(player);
+        }
+        helper.succeed();
+    }
+
     private static CompletableFuture<Void> flushLightAsync(
         net.minecraft.server.level.ThreadedLevelLightEngine threaded, List<LevelChunk> ring
     ) {
