@@ -19,7 +19,7 @@ import org.spongepowered.asm.mixin.Shadow;
  */
 @Mixin(ClientLevel.class)
 public abstract class ClientLevelSmoothLightMixin {
-    private static final int MIN_TASKS_PER_FRAME = 10;
+    private static final int MIN_TASKS_PER_FRAME = 2;
     private static final int HEAVY_BACKLOG_THRESHOLD = 500;
     private static final long NORMAL_BUDGET_NANOS = 1_500_000L;
     private static final long BACKLOG_BUDGET_NANOS = 3_000_000L;

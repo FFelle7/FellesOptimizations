@@ -131,6 +131,7 @@ public final class GpuInstancedItemRenderer implements AutoCloseable {
 
     private final GpuLane lane;
     private final FencedInstanceRing ring;
+    private final int maxInstancesPerFrame;
     private final GpuItemMeshCache meshCache;
     private final GpuTimestampProfiler gpuProfiler = new GpuTimestampProfiler();
 
@@ -172,6 +173,7 @@ public final class GpuInstancedItemRenderer implements AutoCloseable {
         long maxSlotBytes = dev.felle.optimizations.core.HardwareCapabilityProfile.recommendedMaxSlotBytesForSystem(MAX_BYTES_PER_SLOT);
         this.ring = new FencedInstanceRing(lane == GpuLane.MAIN ? "fellesopt-item-inst" : "fellesopt-item-inst-" + lane.name().toLowerCase(Locale.ROOT),
             slots, maxSlotBytes);
+        this.maxInstancesPerFrame = (int) (this.ring.maxBytesPerSlot() / InstancedItemPipeline.INSTANCE_STRIDE);
         this.meshCache = geometryOwner == null ? new GpuItemMeshCache(ring) : geometryOwner.meshCache;
     }
 
@@ -229,7 +231,9 @@ public final class GpuInstancedItemRenderer implements AutoCloseable {
         if (!FencedInstanceRing.IDLE_POLL || !framePreparedTypes.isEmpty()) framePreparedTypes.clear();
         ring.poll(currentFrameId);
         gpuProfiler.pollReady();
-        frameActive = runtimeActive && !disabledByError && !reloading;
+        var hw = dev.felle.optimizations.core.HardwareCapabilityProfile.current();
+        boolean hwAllowed = hw == null || hw.decision("gpu_instancing").tier() != dev.felle.optimizations.core.HardwareCapabilityProfile.FeatureTier.UNSUPPORTED_FALLBACK;
+        frameActive = runtimeActive && !disabledByError && !reloading && hwAllowed;
         framesAttempted++;
     }
 
@@ -263,7 +267,7 @@ public final class GpuInstancedItemRenderer implements AutoCloseable {
             return rejectGroup(submits);
         }
 
-        int remainingBudget = MAX_INSTANCES_PER_FRAME - frameInstanceCount;
+        int remainingBudget = maxInstancesPerFrame - frameInstanceCount;
         if (remainingBudget <= 0) {
             recordFallback(FallbackReason.INSTANCE_CAPACITY);
             return rejectGroup(submits);
@@ -671,7 +675,7 @@ public final class GpuInstancedItemRenderer implements AutoCloseable {
 
     private void ensureStagingCapacity(int bytes) {
         if (cpuStaging.capacity() >= bytes) return;
-        int next = Math.min((int) MAX_BYTES_PER_SLOT, Math.max(bytes, cpuStaging.capacity() * 2));
+        int next = Math.min((int) ring.maxBytesPerSlot(), Math.max(bytes, cpuStaging.capacity() * 2));
         ByteBuffer bigger = ByteBuffer.allocateDirect(next).order(ByteOrder.nativeOrder());
         if (frameInstanceCount > 0) {
             int used = frameInstanceCount * InstancedItemPipeline.INSTANCE_STRIDE;

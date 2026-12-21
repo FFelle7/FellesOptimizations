@@ -44,8 +44,8 @@ public final class CoreTests {
             for (String key : List.of("fast_enchantment_iter","empty_section_collision","shared_chunk_sections",
                     "cow_light_storage","shared_chunk_light","bulk_palette_write","directional_chunk_send"))
                 check(ExperimentalOwnership.blocked(key,mods::contains,false)!=null,key);
-            check(ExperimentalOwnership.blocked("parallel_worldgen",mods::contains,false,2)!=null,"low core integrated blocked");
-            check(ExperimentalOwnership.blocked("parallel_worldgen",mods::contains,false,4)==null,"4+ core integrated allowed");
+            check(ExperimentalOwnership.blocked("parallel_worldgen",mods::contains,false,4)!=null,"<=4 core integrated blocked");
+            check(ExperimentalOwnership.blocked("parallel_worldgen",mods::contains,false,6)==null,"6+ core integrated allowed");
             check(ExperimentalOwnership.blocked("parallel_worldgen",mods::contains,true,2)==null,"dedicated");
             check(ExperimentalOwnership.blocked("fast_worldgen","c2me"::equals,true)!=null,"worldgen gate");
             check(ExperimentalOwnership.blocked("gpu_instanced_models",mods::contains,false)==null,"unrelated renderer");
@@ -144,7 +144,7 @@ public final class CoreTests {
             FeatureConfig c = FeatureConfig.parse("{}", false);
             check(!c.enabled(Feature.builder("a", Tier.SAFE).build()), "unreviewed SAFE stays off");
             for (Feature feature : Features.ALL) {
-                check(c.enabled(feature) == feature.internal, "fresh defaults: " + feature.id);
+                check(c.enabled(feature) == FeatureConfig.losslessDefault(feature), "fresh defaults: " + feature.id);
             }
             check(c.enabled(Features.DIAGNOSTICS), "diagnostics available");
             check(!c.enabled(Feature.builder("b", Tier.VISUAL).build()), "visual off");
@@ -168,24 +168,28 @@ public final class CoreTests {
             ExperimentalFlags.loadFromConfig(FeatureConfig.parse("{}", false).experimental());
             check(ExperimentalFlags.cowLightStorage() && ExperimentalFlags.directionalChunkSend()
                 && ExperimentalFlags.smoothLightUpdates() && ExperimentalFlags.fastWorldgen()
-                && ExperimentalFlags.emptySectionCollision() && ExperimentalFlags.smoothAutosave(),
+                && ExperimentalFlags.parallelWorldgen()
+                && ExperimentalFlags.emptySectionCollision() && ExperimentalFlags.smoothAutosave()
+                && ExperimentalFlags.gpuInstancedItems() && ExperimentalFlags.gpuInstancedModels()
+                && ExperimentalFlags.gpuInstancedParticles()
+                && ExperimentalFlags.anyPackedParticles() && ExperimentalFlags.directPackedParticleBridge()
+                && ExperimentalFlags.fastEnchantmentIter() && ExperimentalFlags.bulkPaletteWrite(),
                 "promoted lossless optimizations default on");
-            check(!ExperimentalFlags.anyGpuFeature() && !ExperimentalFlags.anyPackedParticles()
-                && !ExperimentalFlags.parallelWorldgen() && !ExperimentalFlags.sharedChunkLight(),
+            check(!ExperimentalFlags.sharedChunkLight(),
                 "opt-in experimental flags default off");
-            FeatureConfig c = FeatureConfig.parse("{\"experimental\":{\"gpu_instanced_items\":true,\"packed_totem_particles\":true,"
-                + "\"gpu_instanced_particles\":true,\"direct_packed_particle_bridge\":false,\"gpu_instanced_models\":\"yes\","
+            FeatureConfig c = FeatureConfig.parse("{\"experimental\":{\"gpu_instanced_items\":false,\"packed_totem_particles\":true,"
+                + "\"packed_crit_particles\":false,\"gpu_instanced_particles\":true,\"direct_packed_particle_bridge\":false,\"gpu_instanced_models\":\"yes\","
                 + "\"cow_light_storage\":false,\"fast_worldgen\":false}}", false);
             ExperimentalFlags.loadFromConfig(c.experimental());
-            check(ExperimentalFlags.gpuInstancedItems(), "items on");
-            check(!ExperimentalFlags.gpuInstancedModels(), "junk value ignored");
+            check(!ExperimentalFlags.gpuInstancedItems(), "items opt-out");
+            check(ExperimentalFlags.gpuInstancedModels(), "junk value keeps promoted default");
             check(!ExperimentalFlags.cowLightStorage() && !ExperimentalFlags.fastWorldgen(), "promoted flags honor explicit false");
             check(ExperimentalFlags.packedTotemParticles() && !ExperimentalFlags.packedCritParticles(), "per-type packed toggles");
             check(!ExperimentalFlags.directPackedParticleBridge(), "bridge individually disabled");
             String saved = c.toJson(java.util.List.of());
             check(saved.contains("\"experimental\"") && saved.contains("\"packed_totem_particles\": true"), "experimental block preserved on save");
             ExperimentalFlags.resetForTests();
-            check(!ExperimentalFlags.anyGpuFeature() && ExperimentalFlags.cowLightStorage(), "reset restores defaults");
+            check(ExperimentalFlags.gpuInstancedModels() && ExperimentalFlags.gpuInstancedItems() && ExperimentalFlags.cowLightStorage(), "reset restores defaults");
         });
 
         t.test("broken file is kept as .broken", () -> {

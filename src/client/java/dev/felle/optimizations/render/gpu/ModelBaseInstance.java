@@ -154,9 +154,8 @@ final class ModelBaseInstance {
     }
 
     Map<String, Object> health() {
-        boolean revoked = device != null && !DeviceStorage.rendererLive();
-        return Map.ofEntries(Map.entry("requested", true), Map.entry("eligible", device != null && !revoked),
-                Map.entry("reason", revoked ? "storage no longer active" : reason),
+        return Map.ofEntries(Map.entry("requested", true), Map.entry("eligible", device != null),
+                Map.entry("reason", reason),
                 Map.entry("checks", checks), Map.entry("frameViews", frames),
                 Map.entry("meshViews", meshViews), Map.entry("batches", batches), Map.entry("draws", draws),
                 Map.entry("nonzeroFirstInstance", offsets), Map.entry("savedPassBindings", draws - batches),

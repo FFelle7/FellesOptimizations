@@ -38,30 +38,30 @@ public final class ExperimentalFlags {
     public static final String COW_LIGHT_STORAGE = "cow_light_storage";
     public static final String FAST_ENCHANTMENT_ITER = "fast_enchantment_iter";
 
-    private static volatile boolean cfgGpuItems;
-    private static volatile boolean cfgGpuModels;
-    private static volatile boolean cfgGpuParticles;
+    private static volatile Boolean cfgGpuItems;
+    private static volatile Boolean cfgGpuModels;
+    private static volatile Boolean cfgGpuParticles;
     private static volatile boolean cfgGpuShadows = true;
     private static volatile boolean cfgGpuReflections = true;
-    private static volatile boolean cfgPackedTown;
-    private static volatile boolean cfgPackedCrit;
-    private static volatile boolean cfgPackedTotem;
-    private static volatile boolean cfgPackedExplode;
+    private static volatile Boolean cfgPackedTown;
+    private static volatile Boolean cfgPackedCrit;
+    private static volatile Boolean cfgPackedTotem;
+    private static volatile Boolean cfgPackedExplode;
     private static volatile boolean cfgDirectBridgeSet;
     private static volatile boolean cfgDirectBridge;
     private static volatile Boolean cfgSmoothLight;
     private static volatile Boolean cfgFastWorldgen;
-    private static volatile boolean cfgParallelWorldgen;
+    private static volatile Boolean cfgParallelWorldgen;
     private static volatile boolean cfgSharedSections;
     private static volatile boolean cfgSharedLight;
     private static volatile Boolean cfgEmptyCollision;
-    private static volatile boolean cfgBulkWrite;
+    private static volatile Boolean cfgBulkWrite;
     private static volatile boolean cfgBulkRead;
     private static volatile Boolean cfgSmoothAutosave;
     private static volatile Boolean cfgDirectionalChunkSend;
     private static volatile boolean cfgTraceChunks;
     private static volatile Boolean cfgCowLightStorage;
-    private static volatile boolean cfgFastEnchantmentIter;
+    private static volatile Boolean cfgFastEnchantmentIter;
 
     private ExperimentalFlags() {}
 
@@ -98,15 +98,15 @@ public final class ExperimentalFlags {
 
     static void loadFromConfig(Map<String, Boolean> values) {
         configured = java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<>(values));
-        cfgGpuItems = Boolean.TRUE.equals(values.get(GPU_INSTANCED_ITEMS));
-        cfgGpuModels = Boolean.TRUE.equals(values.get(GPU_INSTANCED_MODELS));
-        cfgGpuParticles = Boolean.TRUE.equals(values.get(GPU_INSTANCED_PARTICLES));
+        cfgGpuItems = values.get(GPU_INSTANCED_ITEMS);
+        cfgGpuModels = values.get(GPU_INSTANCED_MODELS);
+        cfgGpuParticles = values.get(GPU_INSTANCED_PARTICLES);
         cfgGpuShadows = !Boolean.FALSE.equals(values.get(GPU_INSTANCED_SHADOWS));
         cfgGpuReflections = !Boolean.FALSE.equals(values.get(GPU_INSTANCED_REFLECTIONS));
-        cfgPackedTown = Boolean.TRUE.equals(values.get(PACKED_TOWN_PARTICLES));
-        cfgPackedCrit = Boolean.TRUE.equals(values.get(PACKED_CRIT_PARTICLES));
-        cfgPackedTotem = Boolean.TRUE.equals(values.get(PACKED_TOTEM_PARTICLES));
-        cfgPackedExplode = Boolean.TRUE.equals(values.get(PACKED_EXPLODE_PARTICLES));
+        cfgPackedTown = values.get(PACKED_TOWN_PARTICLES);
+        cfgPackedCrit = values.get(PACKED_CRIT_PARTICLES);
+        cfgPackedTotem = values.get(PACKED_TOTEM_PARTICLES);
+        cfgPackedExplode = values.get(PACKED_EXPLODE_PARTICLES);
         if (values.containsKey(DIRECT_PACKED_PARTICLE_BRIDGE)) {
             cfgDirectBridgeSet = true;
             cfgDirectBridge = Boolean.TRUE.equals(values.get(DIRECT_PACKED_PARTICLE_BRIDGE));
@@ -116,17 +116,17 @@ public final class ExperimentalFlags {
         }
         cfgSmoothLight = values.get(SMOOTH_LIGHT_UPDATES);
         cfgFastWorldgen = values.get(FAST_WORLDGEN);
-        cfgParallelWorldgen = Boolean.TRUE.equals(values.get(PARALLEL_WORLDGEN));
+        cfgParallelWorldgen = values.get(PARALLEL_WORLDGEN);
         cfgSharedSections = Boolean.TRUE.equals(values.get(SHARED_CHUNK_SECTIONS));
         cfgSharedLight = Boolean.TRUE.equals(values.get(SHARED_CHUNK_LIGHT));
         cfgEmptyCollision = values.get(EMPTY_SECTION_COLLISION);
-        cfgBulkWrite = Boolean.TRUE.equals(values.get(BULK_PALETTE_WRITE));
+        cfgBulkWrite = values.get(BULK_PALETTE_WRITE);
         cfgBulkRead = Boolean.TRUE.equals(values.get(BULK_PALETTE_READ));
         cfgSmoothAutosave = values.get(SMOOTH_AUTOSAVE);
         cfgDirectionalChunkSend = values.get(DIRECTIONAL_CHUNK_SEND);
         cfgTraceChunks = Boolean.TRUE.equals(values.get(TRACE_CHUNK_PIPELINE));
         cfgCowLightStorage = values.get(COW_LIGHT_STORAGE);
-        cfgFastEnchantmentIter = Boolean.TRUE.equals(values.get(FAST_ENCHANTMENT_ITER));
+        cfgFastEnchantmentIter = values.get(FAST_ENCHANTMENT_ITER);
     }
 
     public static void resetForTests() {
@@ -134,13 +134,11 @@ public final class ExperimentalFlags {
     }
 
     public static boolean gpuInstancedItems() {
-        if (Boot.safeMode()) return false;
-        return cfgGpuItems || Boolean.getBoolean("fellesopt.gpuInstancedItems");
+        return defaultOn(cfgGpuItems, "fellesopt.gpuInstancedItems");
     }
 
     public static boolean gpuInstancedModels() {
-        if (Boot.safeMode()) return false;
-        return cfgGpuModels || Boolean.getBoolean("fellesopt.gpuInstancedModels");
+        return defaultOn(cfgGpuModels, "fellesopt.gpuInstancedModels");
     }
 
     /**
@@ -159,28 +157,23 @@ public final class ExperimentalFlags {
     }
 
     public static boolean gpuInstancedParticles() {
-        if (Boot.safeMode()) return false;
-        return cfgGpuParticles || Boolean.getBoolean("fellesopt.gpuInstancedParticles");
+        return defaultOn(cfgGpuParticles, "fellesopt.gpuInstancedParticles");
     }
 
     public static boolean packedTownParticles() {
-        if (Boot.safeMode()) return false;
-        return cfgPackedTown || Boolean.getBoolean("fellesopt.packedParticles");
+        return defaultOn(cfgPackedTown, "fellesopt.packedParticles");
     }
 
     public static boolean packedCritParticles() {
-        if (Boot.safeMode()) return false;
-        return cfgPackedCrit || Boolean.getBoolean("fellesopt.packedParticles");
+        return defaultOn(cfgPackedCrit, "fellesopt.packedParticles");
     }
 
     public static boolean packedTotemParticles() {
-        if (Boot.safeMode()) return false;
-        return cfgPackedTotem || Boolean.getBoolean("fellesopt.packedParticles");
+        return defaultOn(cfgPackedTotem, "fellesopt.packedParticles");
     }
 
     public static boolean packedExplodeParticles() {
-        if (Boot.safeMode()) return false;
-        return cfgPackedExplode || Boolean.getBoolean("fellesopt.packedParticles");
+        return defaultOn(cfgPackedExplode, "fellesopt.packedParticles");
     }
 
     public static boolean anyPackedParticles() {
@@ -192,8 +185,7 @@ public final class ExperimentalFlags {
         if (!gpuInstancedParticles() || !anyPackedParticles()) return false;
         if (Boolean.getBoolean("fellesopt.disableDirectPackedBridge")) return false;
         if (cfgDirectBridgeSet) return cfgDirectBridge;
-        // Preserve existing JVM-flag benchmark behavior when both packedParticles and gpuInstancedParticles are set via -D.
-        return Boolean.getBoolean("fellesopt.packedParticles");
+        return true;
     }
 
     private static boolean defaultOn(Boolean cfg, String prop) {
@@ -212,7 +204,7 @@ public final class ExperimentalFlags {
     }
 
     public static boolean parallelWorldgen() {
-        return !Boot.safeMode() && (cfgParallelWorldgen || Boolean.getBoolean("fellesopt.parallelWorldgen"));
+        return defaultOn(cfgParallelWorldgen, "fellesopt.parallelWorldgen");
     }
 
     public static boolean sharedChunkSections() {
@@ -228,7 +220,7 @@ public final class ExperimentalFlags {
     }
 
     public static boolean bulkPaletteWrite() {
-        return !Boot.safeMode() && (cfgBulkWrite || Boolean.getBoolean("fellesopt.bulkPaletteWrite"));
+        return defaultOn(cfgBulkWrite, "fellesopt.bulkPaletteWrite");
     }
 
     public static boolean bulkPaletteRead() {
@@ -252,7 +244,7 @@ public final class ExperimentalFlags {
     }
 
     public static boolean fastEnchantmentIter() {
-        return !Boot.safeMode() && (cfgFastEnchantmentIter || Boolean.getBoolean("fellesopt.fastEnchantmentIter"));
+        return defaultOn(cfgFastEnchantmentIter, "fellesopt.fastEnchantmentIter");
     }
 
     public static boolean anyGpuFeature() {

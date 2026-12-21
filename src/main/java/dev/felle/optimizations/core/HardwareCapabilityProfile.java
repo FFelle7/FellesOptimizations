@@ -180,11 +180,12 @@ public final class HardwareCapabilityProfile {
     public static int recommendedParallelWorldgenWorkers(int cpuCores, boolean dedicatedServer) {
         int cores = Math.max(1, cpuCores);
         if (dedicatedServer) {
-            return Math.max(1, cores - 2);
+            return Math.max(1, Math.min(8, cores - 2));
         }
-        if (cores <= 3) return 1;
-        if (cores <= 6) return 2;
-        return Math.max(2, Math.min(6, cores / 2));
+        if (cores <= 4) return 1;
+        if (cores <= 8) return 2;
+        if (cores <= 12) return 3;
+        return 4;
     }
 
     private Map<String, Decision> evaluateAll() {
@@ -202,6 +203,12 @@ public final class HardwareCapabilityProfile {
         out.put("gpu_instancing", evalGpuInstancing());
         out.put("model_base_instance", evalModelBaseInstance());
         out.put("terrain_indirect", evalTerrainIndirect());
+        out.put("terrain_push_batch", new Decision(FeatureTier.SUPPORTED_AUTO,
+            "single-upload terrain push-constant batching; portable across OpenGL 3.3+ and DSA backends"));
+        out.put("mutable_range_map", new Decision(FeatureTier.SUPPORTED_AUTO,
+            "subrange mapping on non-persistent write-only GL buffers; reduces mutable flush overhead"));
+        out.put("sodium_setup_throttle", new Decision(FeatureTier.SUPPORTED_AUTO,
+            "ordered section cache expiry, tick-exact sprite activation, and draw-batch buffer view reuse"));
         out.put("windows_stack_guarantee", evalStackGuarantee());
         return out;
     }
@@ -227,12 +234,13 @@ public final class HardwareCapabilityProfile {
         if (vendor != GpuVendor.NVIDIA) {
             return new Decision(FeatureTier.UNSUPPORTED_FALLBACK, "unqualified GPU vendor");
         }
-        // NVIDIA: never auto-enable based solely on vendor.
+        // NVIDIA: never auto-enable based solely on vendor. Only the exact physically qualified configuration auto-enables.
         if ("NVIDIA Corporation".equals(glVendor)
                 && "NVIDIA GeForce RTX 5070/PCIe/SSE2".equals(glRenderer)
-                && "3.3.0 NVIDIA 621.47".equals(glVersion)) {
-            return new Decision(FeatureTier.EXPERIMENTAL,
-                "physically tested opt-in configuration (RTX 5070, driver 621.47); guarded by StorageSession");
+                && "3.3.0 NVIDIA 621.47".equals(glVersion)
+                && system.osName().startsWith("Windows 11")) {
+            return new Decision(FeatureTier.SUPPORTED_AUTO,
+                "physically qualified configuration (RTX 5070, driver 621.47, Win11); guarded by StorageSession and opt-out");
         }
         if (!driver.atLeast(555, 0)) {
             return new Decision(FeatureTier.UNSUPPORTED_FALLBACK,
@@ -247,11 +255,11 @@ public final class HardwareCapabilityProfile {
     }
 
     private Decision evalParallelWorldgen() {
-        if (system.cpuCores() <= 3) {
+        if (system.cpuCores() <= 4) {
             return new Decision(FeatureTier.UNSUPPORTED_FALLBACK,
                 "low core count (" + system.cpuCores() + "); serializing FEATURES to protect render and server threads");
         }
-        return new Decision(FeatureTier.SUPPORTED_OPTIONAL,
+        return new Decision(FeatureTier.SUPPORTED_AUTO,
             "spatial-locked parallel worldgen capped at "
                 + recommendedParallelWorldgenWorkers(system.cpuCores(), false) + " integrated workers");
     }
@@ -262,11 +270,11 @@ public final class HardwareCapabilityProfile {
                 "software/virtual/DX12 backend uses stock vertex upload path");
         }
         if (isIntegratedOrConstrainedGpu() || isLowMemory()) {
-            return new Decision(FeatureTier.SUPPORTED_OPTIONAL,
-                "eligible with compact " + recommendedRingSlots(6) + "-slot ring budget for constrained VRAM/heap");
+            return new Decision(FeatureTier.SUPPORTED_AUTO,
+                "active with compact " + recommendedRingSlots(6) + "-slot ring budget for constrained VRAM/heap");
         }
-        return new Decision(FeatureTier.SUPPORTED_OPTIONAL,
-            "eligible on discrete GPU with " + recommendedRingSlots(6) + "-slot fenced ring");
+        return new Decision(FeatureTier.SUPPORTED_AUTO,
+            "active on discrete GPU with " + recommendedRingSlots(6) + "-slot fenced ring");
     }
 
     private Decision evalModelBaseInstance() {

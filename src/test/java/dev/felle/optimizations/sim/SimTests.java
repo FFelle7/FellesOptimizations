@@ -694,6 +694,18 @@ public final class SimTests {
             order.begin(new Object());
             check(order.entries() == 0, "new map at the same coordinates starts empty");
         });
+        t.test("cross-bucket neighborhood scoring advances forward ring R+1 over rear ring R while preserving near-player priority", () -> {
+            var focus = DirectionalChunkGenFocus.capture(List.of(new DirectionalChunkGenFocus.Viewer(0, 0, 0f, 1f)), 1_000L);
+            float rearRingR = focus.score(0, -10, 0.55f);
+            float fwdRingR = focus.score(0, 10, 0.55f);
+            float fwdRingR1 = focus.score(0, 11, 0.55f);
+            float fwdRingR4 = focus.score(0, 14, 0.55f);
+            float nearRear = focus.score(0, -2, 0.55f);
+            check(nearRear < fwdRingR && nearRear < fwdRingR1, "near-player chunks within 3 always beat distant forward chunks");
+            check(fwdRingR < fwdRingR1 && fwdRingR1 < rearRingR && fwdRingR4 < rearRingR,
+                "forward neighborhood chunks in R+1..R+4 outrank behind-camera chunks in R");
+            check(DirectionalChunkOrder.MAX_RECENT >= 4096, "recent neighbor window covers RD 24-32");
+        });
         t.finish();
     }
 }

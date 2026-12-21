@@ -84,6 +84,7 @@ public final class GpuInstancedParticleRenderer implements AutoCloseable {
     }
 
     private final FencedInstanceRing ring;
+    private final int maxParticlesPerFrame;
     private final GpuTimestampProfiler gpuProfiler = new GpuTimestampProfiler();
 
     private GpuBuffer staticQuadVbo;
@@ -118,13 +119,16 @@ public final class GpuInstancedParticleRenderer implements AutoCloseable {
 
     GpuInstancedParticleRenderer(FencedInstanceRing ring) {
         this.ring = ring;
+        this.maxParticlesPerFrame = (int) (ring.maxBytesPerSlot() / InstancedParticlePipeline.INSTANCE_STRIDE);
     }
 
     public void setRuntimeActive(boolean active) { this.runtimeActive = active; }
     public boolean isRuntimeActive() { return runtimeActive; }
     public boolean canAcceptDirectPacked() {
+        var hw = dev.felle.optimizations.core.HardwareCapabilityProfile.current();
+        boolean hwAllowed = hw == null || hw.decision("gpu_instancing").tier() != dev.felle.optimizations.core.HardwareCapabilityProfile.FeatureTier.UNSUPPORTED_FALLBACK;
         return dev.felle.optimizations.core.ExperimentalFlags.directPackedParticleBridge()
-            && runtimeActive && !disabledByError && !IrisCompat.alternateEntityPass();
+            && runtimeActive && !disabledByError && hwAllowed && !IrisCompat.alternateEntityPass();
     }
     public void setAllowTranslucent(boolean allow) { this.allowTranslucent = allow; }
     public void setGpuTimestampsEnabled(boolean enabled) { this.gpuTimestampsEnabled = enabled; }
@@ -142,7 +146,9 @@ public final class GpuInstancedParticleRenderer implements AutoCloseable {
         frameDrewAny = false;
         ring.poll(currentFrameId);
         gpuProfiler.pollReady();
-        frameActive = runtimeActive && !disabledByError;
+        var hw = dev.felle.optimizations.core.HardwareCapabilityProfile.current();
+        boolean hwAllowed = hw == null || hw.decision("gpu_instancing").tier() != dev.felle.optimizations.core.HardwareCapabilityProfile.FeatureTier.UNSUPPORTED_FALLBACK;
+        frameActive = runtimeActive && !disabledByError && hwAllowed;
     }
 
     public static void drainDirectPending(List<QuadParticleFeatureRenderer.Submit> submits) {
@@ -230,7 +236,7 @@ public final class GpuInstancedParticleRenderer implements AutoCloseable {
                     ? RenderPipelines.TRANSLUCENT_PARTICLE
                     : RenderPipelines.OPAQUE_PARTICLE;
                 if (layer.pipeline() != expectedPipeline || count < 0
-                        || count > MAX_PARTICLES_PER_FRAME - frameParticleCount - groupParticles - directMaxParticles) {
+                        || count > maxParticlesPerFrame - frameParticleCount - groupParticles - directMaxParticles) {
                     drainDirectPending(submits);
                     groupsFallback++;
                     return null;
@@ -256,7 +262,7 @@ public final class GpuInstancedParticleRenderer implements AutoCloseable {
         if (maxTotal == 0) {
             return null;
         }
-        if (directMaxParticles < 0 || directMaxParticles > MAX_PARTICLES_PER_FRAME - frameParticleCount - groupParticles) {
+        if (directMaxParticles < 0 || directMaxParticles > maxParticlesPerFrame - frameParticleCount - groupParticles) {
             drainDirectPending(submits);
             groupsFallback++;
             return null;
@@ -489,7 +495,7 @@ public final class GpuInstancedParticleRenderer implements AutoCloseable {
 
     private void ensureStagingCapacity(int bytes) {
         if (cpuStaging.capacity() >= bytes) return;
-        int next = Math.min((int) MAX_BYTES_PER_SLOT, Math.max(bytes, cpuStaging.capacity() * 2));
+        int next = Math.min((int) ring.maxBytesPerSlot(), Math.max(bytes, cpuStaging.capacity() * 2));
         ByteBuffer bigger = ByteBuffer.allocateDirect(next).order(ByteOrder.nativeOrder());
         if (frameParticleCount > 0) {
             bigger.put(0, cpuStaging, 0, frameParticleCount * InstancedParticlePipeline.INSTANCE_STRIDE);

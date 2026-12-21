@@ -12,6 +12,8 @@ public final class DirectionalChunkGenFocus {
     public static final int MAX_VIEWERS = 8;
     /** Chunks within three of the viewer always come first, nearest first, as in vanilla. */
     private static final int NEAR_DIST_SQ = 9;
+    public static final java.util.concurrent.atomic.LongAdder INTRA_BUCKET_POPS = new java.util.concurrent.atomic.LongAdder();
+    public static final java.util.concurrent.atomic.LongAdder CROSS_BUCKET_POPS = new java.util.concurrent.atomic.LongAdder();
 
     public record Viewer(int cx, int cz, float fx, float fz) {
         /**

@@ -28,7 +28,7 @@ public final class GpuDispatcherScope {
 
     private GpuDispatcherScope() {}
 
-    public static final boolean LAZY_GEAR = Boolean.getBoolean("fellesopt.lazyGear");
+    public static final boolean LAZY_GEAR = Boolean.parseBoolean(System.getProperty("fellesopt.lazyGear", "true"));
     private static long itemChecks, modelChecks, emptyItems, emptyModels;
 
     /** A retained empty list and an absent key both mean no work in 26.3.

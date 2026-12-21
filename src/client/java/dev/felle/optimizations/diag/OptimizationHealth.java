@@ -82,6 +82,38 @@ public final class OptimizationHealth {
         }
     }
 
+    /** Privacy-safe summary for beta tester bug reports (no username, IP, server address, or tokens). */
+    private static Map<String, Object> testerDiagnostics(net.fabricmc.loader.api.FabricLoader loader) {
+        var out = new LinkedHashMap<String, Object>();
+        String fclientVer = loader.getModContainer("fclient")
+            .or(() -> loader.getModContainer("fellesoptimizations"))
+            .map(m -> m.getMetadata().getVersion().getFriendlyString()).orElse("unknown");
+        String mcVer = loader.getModContainer("minecraft")
+            .map(m -> m.getMetadata().getVersion().getFriendlyString()).orElse("unknown");
+        Runtime rt = Runtime.getRuntime();
+        out.put("fclientVersion", fclientVer);
+        out.put("minecraftVersion", mcVer);
+        out.put("javaVersion", System.getProperty("java.version", "unknown"));
+        out.put("javaVm", System.getProperty("java.vm.name", "unknown"));
+        out.put("osName", System.getProperty("os.name", "unknown"));
+        out.put("osVersion", System.getProperty("os.version", "unknown"));
+        out.put("osArch", System.getProperty("os.arch", "unknown"));
+        out.put("cpuCores", rt.availableProcessors());
+        out.put("heapMaxMiB", rt.maxMemory() >> 20);
+        out.put("heapUsedMiB", (rt.totalMemory() - rt.freeMemory()) >> 20);
+        out.put("safeMode", Boot.safeMode());
+        out.put("crashGuardTriggered", Boot.crashGuard() != null && Boot.crashGuard().previousLaunchFailed());
+        out.put("framesRecorded", FrameClock.frames());
+        out.put("stutterSpikes", StutterMonitor.DETECTOR.spikes());
+        out.put("gcSpikes", StutterMonitor.DETECTOR.gcSpikes());
+        out.put("gcPauses", StutterMonitor.GC_PAUSES.get());
+        out.put("gcPauseMs", StutterMonitor.GC_PAUSE_MICROS.get() / 1000L);
+        if (ExperimentalFlags.traceChunkPipeline()) {
+            out.put("chunkPipelineSummary", ChunkVisibilityLatency.summary());
+        }
+        return out;
+    }
+
     private static Map<String,Long> frames(long attempts, long admitted, long inhibited, long alternate, long tests, long culled) {
         return Map.of("attempts", attempts, "admitted", admitted, "rejected", attempts-admitted,
             "occlusionBlocked", inhibited, "alternatePass", alternate, "noLevelOrSolidCamera", attempts-admitted-inhibited-alternate,
@@ -175,7 +207,8 @@ public final class OptimizationHealth {
         report.put("enterBlock", Map.of("configured",Boolean.getBoolean("fellesopt.enterBlockMiss"),
             "eligible",Boolean.getBoolean("fellesopt.enterBlockMiss") && !Boot.safeMode() && !loader.isModLoaded("lithium"),
             "misses",EnterBlockMiss.skipped.sum(), "original",EnterBlockMiss.passthrough.sum()));
-        report.put("idlePollRequested",Boolean.getBoolean("fellesopt.idlePoll"));
+        report.put("idlePollRequested",FencedInstanceRing.IDLE_POLL);
+        report.put("transientMemory",dev.felle.optimizations.render.gpu.TransientMemoryPool.health());
         report.put("terrainShort",ShortIndexSupport.health());
         report.put("terrainPlanes", Map.of("capability",TerrainSupport.STATUS,"meshes",TerrainSupport.meshes.sum(),
             "candidateQuads",TerrainSupport.quads.sum(),"solidQuadsInSortedRuns",TerrainSupport.solid.sum(),
@@ -222,7 +255,9 @@ public final class OptimizationHealth {
         report.put("stackGuard", dev.felle.optimizations.render.shader.StackGuard.health());
         var hwProfile = dev.felle.optimizations.render.gpu.HardwareProbe.captureIfAbsent();
         if (hwProfile != null) report.put("hardwareCapabilities", hwProfile.toHealthMap());
+        report.put("testerDiagnostics", testerDiagnostics(loader));
         report.put("deviceStorage", storageSnapshot());
+        report.put("advancementTriggers", AdvancementTriggerIndex.health());
         report.put("fourBitWords", Map.of("requested", WorldgenOptimizations.FOUR_BIT_REQUESTED,
             "worldgenRuntimeEnabled", WorldgenOptimizations.isRuntimeEnabled(),
             "scope", "26.3 controlled trials only",
@@ -270,6 +305,8 @@ public final class OptimizationHealth {
         counts.put("light_audit_errors",SharedChunkLight.soloAuditErrors());
         counts.put("light_seals",SharedChunkLight.seals());
         counts.put("light_wire_writes",SharedChunkLight.wireFastWrites());
+        counts.put("directional_gen_intra_pops", dev.felle.optimizations.sim.chunksend.DirectionalChunkGenFocus.INTRA_BUCKET_POPS.sum());
+        counts.put("directional_gen_cross_pops", dev.felle.optimizations.sim.chunksend.DirectionalChunkGenFocus.CROSS_BUCKET_POPS.sum());
         counts.put("light_concurrent_skips",SharedChunkLight.concurrentSkips());
         report.put("counts",counts);
         Files.createDirectories(path.toAbsolutePath().getParent());

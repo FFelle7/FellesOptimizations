@@ -25,8 +25,9 @@ public abstract class IdleFurnaceMixin {
                                           AbstractFurnaceBlockEntity furnace, CallbackInfo ci) {
         if (!Features.IDLE_FURNACE.active() || furnace.getClass() != FurnaceBlockEntity.class) return;
         IdleFurnaceMixin fields = (IdleFurnaceMixin) (Object) furnace;
-        if (fields.litTimeRemaining == 0 && fields.cookingTimer == 0 &&
-            (fields.items.get(0).isEmpty() || fields.items.get(1).isEmpty())) {
+        if (fields.litTimeRemaining == 0 && fields.cookingTimer == 0
+            && !state.getValue(net.minecraft.world.level.block.AbstractFurnaceBlock.LIT)
+            && (fields.items.get(0).isEmpty() || fields.items.get(1).isEmpty())) {
             ci.cancel();
         }
     }

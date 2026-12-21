@@ -314,7 +314,7 @@ public final class RenderLogicTests {
                 check(slot != null && idle.reserveFreeSlot(10) == null, "nested poll must respect an in-use slot");
                 idle.commitAndFence(slot, 10);
                 idle.poll(10);
-                check(pending.getBoolean(idle) == Boolean.getBoolean("fellesopt.idlePoll"),
+                check(pending.getBoolean(idle) == Boolean.parseBoolean(System.getProperty("fellesopt.idlePoll", "true")),
                         "same-frame fence must arm idle tracking even at zero age");
                 idle.poll(16);
                 check(idle.oldestFenceAgeFrames() == 6 && idle.reserveFreeSlot(16) == null,
@@ -855,6 +855,46 @@ public final class RenderLogicTests {
         });
         dev.felle.optimizations.render.gpu.ModelBaseInstanceChecks.register(t);
         dev.felle.optimizations.render.gpu.GpuModelPartMeshCacheChecks.register(t);
+        t.test("portable terrain push-constant stride alignment and low-end warm-block budgets", () -> {
+            check(dev.felle.optimizations.render.gpu.TransientMemoryPool.alignRecordStride(20, 256) == 256, "align 256");
+            check(dev.felle.optimizations.render.gpu.TransientMemoryPool.alignRecordStride(20, 64) == 64, "align 64");
+            check(dev.felle.optimizations.render.gpu.TransientMemoryPool.alignRecordStride(20, 16) == 32, "align 16");
+            check(dev.felle.optimizations.render.gpu.TransientMemoryPool.alignRecordStride(20, 20) == 20, "exact align");
+            check(dev.felle.optimizations.render.gpu.TransientMemoryPool.alignRecordStride(20, 0) == -1, "zero align");
+            check(dev.felle.optimizations.render.gpu.TransientMemoryPool.alignRecordStride(20, -4) == -1, "neg align");
+            var fullGl = new dev.felle.optimizations.core.HardwareCapabilityProfile.GlCaps(true, true, true, true, true, true, 12288);
+            var igpuGl = new dev.felle.optimizations.core.HardwareCapabilityProfile.GlCaps(true, true, true, true, true, true, -1);
+            var hiSys = new dev.felle.optimizations.core.HardwareCapabilityProfile.SystemSpec(12, 6L * dev.felle.optimizations.core.HardwareCapabilityProfile.GIB, "Windows 11", "amd64");
+            var nv = dev.felle.optimizations.core.HardwareCapabilityProfile.evaluate("NVIDIA Corporation", "NVIDIA GeForce RTX 5070/PCIe/SSE2", "3.3.0 NVIDIA 621.47", fullGl, hiSys);
+            var amdIgpu = dev.felle.optimizations.core.HardwareCapabilityProfile.evaluate("AMD", "AMD Radeon 780M Graphics", "4.6 Mesa 24.2.0", igpuGl, hiSys);
+            check(dev.felle.optimizations.render.gpu.TransientMemoryPool.maxWarmBlocksFor(2L << 30, nv) == 2, "2G cap");
+            check(dev.felle.optimizations.render.gpu.TransientMemoryPool.maxWarmBlocksFor(3L << 30, nv) == 4, "3G cap");
+            check(dev.felle.optimizations.render.gpu.TransientMemoryPool.maxWarmBlocksFor(6L << 30, amdIgpu) == 4, "iGPU cap");
+            check(dev.felle.optimizations.render.gpu.TransientMemoryPool.maxWarmBlocksFor(6L << 30, nv) == 8, "discrete cap");
+            check(nv.decision("terrain_push_batch").tier() == dev.felle.optimizations.core.HardwareCapabilityProfile.FeatureTier.SUPPORTED_AUTO, "push batch auto");
+            check(nv.decision("mutable_range_map").tier() == dev.felle.optimizations.core.HardwareCapabilityProfile.FeatureTier.SUPPORTED_AUTO, "range map auto");
+            check(nv.decision("sodium_setup_throttle").tier() == dev.felle.optimizations.core.HardwareCapabilityProfile.FeatureTier.SUPPORTED_AUTO, "setup throttle auto");
+            // GlStateCache program/VAO skip, deletion invalidation, and reset safety
+            dev.felle.optimizations.render.gpu.GlStateCache.reset();
+            dev.felle.optimizations.render.gpu.GlStateCache.setProgramAndVaoEnabled(true);
+            check(!dev.felle.optimizations.render.gpu.GlStateCache.trySkipUseProgram(7), "first program bind");
+            check(dev.felle.optimizations.render.gpu.GlStateCache.trySkipUseProgram(7), "repeat program skip");
+            dev.felle.optimizations.render.gpu.GlStateCache.onDeleteProgram(7);
+            check(!dev.felle.optimizations.render.gpu.GlStateCache.trySkipUseProgram(7), "rebind after delete");
+            check(!dev.felle.optimizations.render.gpu.GlStateCache.trySkipBindVao(12), "first vao bind");
+            check(dev.felle.optimizations.render.gpu.GlStateCache.trySkipBindVao(12), "repeat vao skip");
+            dev.felle.optimizations.render.gpu.GlStateCache.onDeleteVao(12);
+            check(!dev.felle.optimizations.render.gpu.GlStateCache.trySkipBindVao(12), "rebind vao after delete");
+            dev.felle.optimizations.render.gpu.GlStateCache.reset();
+            // BoundedAreaList exact union-box rejection invariant
+            var areas = new BoundedAreaList<net.minecraft.client.renderer.state.gui.ScreenArea>();
+            check(!areas.mightIntersect(0, 0, 10, 10), "empty list disjoint");
+            areas.add(() -> new net.minecraft.client.gui.navigation.ScreenRectangle(10, 10, 10, 10));
+            check(!areas.mightIntersect(20, 10, 30, 20), "edge touching is disjoint");
+            check(areas.mightIntersect(19, 19, 30, 30), "overlapping intersects");
+            areas.clear();
+            check(!areas.mightIntersect(15, 15, 16, 16), "cleared list disjoint");
+        });
         t.finish();
     }
 

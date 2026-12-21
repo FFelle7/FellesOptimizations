@@ -240,10 +240,12 @@ public final class FeatureConfig {
     }
 
     public static boolean losslessDefault(Feature feature) {
-        // A tier describes intent. New shortcuts need separate runtime and parity evidence.
+        // A tier describes intent. Only verified lossless shortcuts default on.
         return feature == Features.DIAGNOSTICS || feature == Features.VISIBILITY
             || feature == Features.PARTICLE_SETTINGS || feature == Features.MODEL_CONTEXT
-            || feature == Features.LOCATOR_BAR;
+            || feature == Features.LOCATOR_BAR
+            || feature == Features.CLIENT_PUSH_SKIP || feature == Features.SIGN_TEXT_CULLING
+            || feature == Features.HOLOGRAM_FAST_PATH || feature == Features.IDLE_FURNACE;
     }
 
     boolean hasLosslessMigration() {

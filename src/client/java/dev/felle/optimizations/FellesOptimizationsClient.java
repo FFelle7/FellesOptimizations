@@ -105,8 +105,8 @@ public final class FellesOptimizationsClient implements ClientModInitializer {
             Visibility.trackLevel(level);
             ClientChunkTrace.reset();
             ChunkVisibilityLatency.reset();
-            GpuInstancedItemRenderer.instance().invalidateWorldOrResources();
-            GpuInstancedModelRenderer.instance().invalidateWorldOrResources();
+            if (ExperimentalFlags.gpuInstancedItems()) GpuInstancedItemRenderer.instance().invalidateWorldOrResources();
+            if (ExperimentalFlags.gpuInstancedModels()) GpuInstancedModelRenderer.instance().invalidateWorldOrResources();
         });
         ClientChunkEvents.CHUNK_LOAD.register((level, chunk) -> {
             Visibility.onChunkLoad(level, chunk);
@@ -164,9 +164,9 @@ public final class FellesOptimizationsClient implements ClientModInitializer {
             dev.felle.optimizations.render.shader.ShaderTranslations.clearAll();
             GameplayRecorder.shutdown();
             TextureOpacity.shutdown();
-            GpuInstancedItemRenderer.shutdown();
-            GpuInstancedModelRenderer.shutdown();
-            GpuInstancedParticleRenderer.shutdown();
+            if (ExperimentalFlags.gpuInstancedItems()) GpuInstancedItemRenderer.shutdown();
+            if (ExperimentalFlags.gpuInstancedModels()) GpuInstancedModelRenderer.shutdown();
+            if (ExperimentalFlags.gpuInstancedParticles()) GpuInstancedParticleRenderer.shutdown();
             Visibility.service().stop();
             StutterMonitor.logSummary();
         });

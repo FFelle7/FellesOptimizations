@@ -372,6 +372,8 @@ public final class PackedCombatParticles {
 
             double px = x[i], py = y[i], pz = z[i];
             if (!frustum.pointInFrustum(px, py, pz)) continue;
+            if (dev.felle.optimizations.culling.ParticleCulling.inFrame()
+                    && dev.felle.optimizations.culling.ParticleCulling.hidden(px, py, pz)) continue;
             TextureAtlasSprite sprite = sprites[i];
             if (sprite == null) continue;
             SodiumGpuCompat.markSpriteActive(sprite);
@@ -419,6 +421,8 @@ public final class PackedCombatParticles {
 
             double px = x[i], py = y[i], pz = z[i];
             if (!frustum.pointInFrustum(px, py, pz)) continue;
+            if (dev.felle.optimizations.culling.ParticleCulling.inFrame()
+                    && dev.felle.optimizations.culling.ParticleCulling.hidden(px, py, pz)) continue;
             TextureAtlasSprite sprite = sprites[i];
             if (sprite == null) continue;
             SodiumGpuCompat.markSpriteActive(sprite);

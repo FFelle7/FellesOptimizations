@@ -88,7 +88,6 @@ public final class Features {
     /** Invisible, empty armour stands with a visible name (holograms) submit only their name tag. */
     public static final Feature HOLOGRAM_FAST_PATH = Feature.builder("hologram_fast_path", Tier.SAFE)
         .description("Invisible, empty armour stands showing a name (holograms) draw only that name, skipping the model work.")
-        .requires(ENTITY_CULLING)
         .runtimeSwitchable()
         .build();
 

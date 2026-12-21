@@ -13,7 +13,7 @@ public final class ChunkExpirySupport {
 
     private static String check() {
         if (Boot.safeMode()) return "safe mode";
-        if (!Boolean.getBoolean("fellesopt.orderedExpiry")) return "off";
+        if (!Boolean.parseBoolean(System.getProperty("fellesopt.orderedExpiry", "true"))) return "off";
         var mod = FabricLoader.getInstance().getModContainer("sodium").orElse(null);
         if (mod == null) return "no Sodium";
         String v = mod.getMetadata().getVersion().getFriendlyString();

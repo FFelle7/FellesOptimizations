@@ -10,7 +10,7 @@ import net.minecraft.world.level.ChunkPos;
 
 /** Server-thread state of one PlayerChunkSender. Only previously sent positions in this map count as neighbors. */
 public final class DirectionalChunkOrder {
-    public static final int MAX_RECENT = 1024;
+    public static final int MAX_RECENT = 4096;
     private static final float BIAS = 0.45f;
     private static final float CLUSTER = 0.55f;
     private static final float MIN_FACTOR = CLUSTER / (1.0f + 0.15f * 8);
@@ -42,8 +42,8 @@ public final class DirectionalChunkOrder {
     public long hits() { return hits; }
     public long misses() { return misses; }
     public long evictions() { return evictions; }
-    // Two primitive long arrays at up to 2048 slots each, including retained capacity after clear().
-    public long estimatedMaxBytes() { return 512L + 16L * 2049; }
+    // Two primitive long arrays at up to 8192 slots each, including retained capacity after clear().
+    public long estimatedMaxBytes() { return 512L + 16L * 8193; }
 
     /**
      * Keep the best <i>ready</i> quota. A missing send dependency must not use a slot every tick while ready

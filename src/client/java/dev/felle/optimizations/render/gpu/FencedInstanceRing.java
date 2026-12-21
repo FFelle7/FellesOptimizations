@@ -113,11 +113,12 @@ public final class FencedInstanceRing implements AutoCloseable {
     private final ArrayDeque<RetiredResource> retired = new ArrayDeque<>();
     private final List<Runnable> onFenceCompleteCallbacks = new ArrayList<>();
 
-    static final boolean IDLE_POLL = Boolean.getBoolean("fellesopt.idlePoll");
+    public static final boolean IDLE_POLL = Boolean.parseBoolean(System.getProperty("fellesopt.idlePoll", "true"));
     // Render-thread owned. Zero fence age does not imply completion on the submission frame.
     private boolean slotScanRequired;
     private long idlePolls;
     public long idlePolls() { return idlePolls; }
+    public long maxBytesPerSlot() { return maxBytesPerSlot; }
     private int cursor;
     private long activeBufferBytes;
     private long retiredBytes;

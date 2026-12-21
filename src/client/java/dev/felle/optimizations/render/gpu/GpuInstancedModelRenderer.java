@@ -177,6 +177,7 @@ public final class GpuInstancedModelRenderer implements AutoCloseable {
 
     private final GpuLane lane;
     private final FencedInstanceRing ring;
+    private final int maxInstancesPerFrame;
     private final ModelBaseInstance baseTrial;
     private long baseGeneration;
     private boolean usesBase;
@@ -231,6 +232,7 @@ public final class GpuInstancedModelRenderer implements AutoCloseable {
         long maxSlotBytes = dev.felle.optimizations.core.HardwareCapabilityProfile.recommendedMaxSlotBytesForSystem(MAX_BYTES_PER_SLOT);
         this.ring = new FencedInstanceRing(lane == GpuLane.MAIN ? "fellesopt-model-inst" : "fellesopt-model-inst-" + lane.name().toLowerCase(Locale.ROOT),
             slots, maxSlotBytes);
+        this.maxInstancesPerFrame = (int) (this.ring.maxBytesPerSlot() / InstancedEntityPipeline.ENTITY_INSTANCE_STRIDE);
         this.meshCache = geometryOwner == null ? new GpuModelPartMeshCache(ring) : geometryOwner.meshCache;
     }
 
@@ -277,7 +279,9 @@ public final class GpuInstancedModelRenderer implements AutoCloseable {
         framePreparedTypes.clear();
         ring.poll(currentFrameId);
         gpuProfiler.pollReady();
-        frameActive = runtimeActive && !disabledByError && !reloading;
+        var hw = dev.felle.optimizations.core.HardwareCapabilityProfile.current();
+        boolean hwAllowed = hw == null || hw.decision("gpu_instancing").tier() != dev.felle.optimizations.core.HardwareCapabilityProfile.FeatureTier.UNSUPPORTED_FALLBACK;
+        frameActive = runtimeActive && !disabledByError && !reloading && hwAllowed;
         baseGeneration = frameActive && baseTrial != null && baseTrial.ready(meshCache.generation())
                 ? meshCache.generation() : 0L;
         usesBase = false;
@@ -311,7 +315,7 @@ public final class GpuInstancedModelRenderer implements AutoCloseable {
         if (IrisCompat.instancingBlocked(lane)) {
             return reject(Fallback.PASS_BLOCKED, submits.size());
         }
-        int remainingBudget = MAX_INSTANCES_PER_FRAME - frameInstanceCount;
+        int remainingBudget = maxInstancesPerFrame - frameInstanceCount;
         if (remainingBudget <= 0) {
             return reject(Fallback.CAPACITY, submits.size());
         }
@@ -768,7 +772,7 @@ public final class GpuInstancedModelRenderer implements AutoCloseable {
 
     private void ensureStagingCapacity(int bytes) {
         if (cpuStaging.capacity() >= bytes) return;
-        int next = Math.min((int) MAX_BYTES_PER_SLOT, Math.max(bytes, cpuStaging.capacity() * 2));
+        int next = Math.min((int) ring.maxBytesPerSlot(), Math.max(bytes, cpuStaging.capacity() * 2));
         ByteBuffer bigger = ByteBuffer.allocateDirect(next).order(ByteOrder.nativeOrder());
         if (frameInstanceCount > 0) {
             bigger.put(0, cpuStaging, 0, frameInstanceCount * InstancedEntityPipeline.ENTITY_INSTANCE_STRIDE);

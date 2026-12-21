@@ -56,7 +56,7 @@ public final class StorageCompatibility {
         nodes.put("minecraft", new Node("minecraft", "26.3", "", Source.BUILTIN, ""));
         nodes.put("fabricloader", new Node("fabricloader", "0.20.1", "", Source.LOADER, ""));
         nodes.put("sodium", new Node("sodium", "0.9.2+mc26.3", "", Source.JAR, SODIUM_SHA));
-        nodes.put("fclient", new Node("fclient", "1.3.2-lab.19", "", Source.JAR, ""));
+        nodes.put("fclient", new Node("fclient", "1.3.2-beta.1-rc.3", "", Source.JAR, ""));
         nodes.put(COURSE, new Node(COURSE, "6.1", "", Source.JAR, ""));
         nested(nodes, "mixinextras", "0.5.5", "fabricloader");
         nested(nodes, "e4mc", "6.2.3+modern", "fclient");
@@ -95,22 +95,63 @@ public final class StorageCompatibility {
 
     static final String CONFIG = "nvidia_storage_lab";
 
-    // An explicit false or malformed override always wins over a saved opt-in.
+    // Explicit opt-in returns true; explicit false or malformed override forces false.
     static boolean request(Map<String, Boolean> config, String override) {
         return override == null ? Boolean.TRUE.equals(config.get(CONFIG)) : Boolean.parseBoolean(override);
+    }
+
+    // True when the user explicitly disabled the experiment via config or JVM property.
+    static boolean optedOut(Map<String, Boolean> config, String override) {
+        if (override != null) return !Boolean.parseBoolean(override);
+        return Boolean.FALSE.equals(config.get(CONFIG));
     }
 
     private static final class Request {
         static final boolean VALUE = request(ExperimentalFlags.configured(),
                 System.getProperty("fellesopt.nvidiaStorageLab"));
+        static final boolean OPTED_OUT = optedOut(ExperimentalFlags.configured(),
+                System.getProperty("fellesopt.nvidiaStorageLab"));
     }
 
     public static boolean requested() { return Request.VALUE; }
+    public static boolean explicitlyDisabled() { return Request.OPTED_OUT; }
+    /** True when either explicitly opted in OR eligible for exact physically qualified auto-activation (not opted out). */
+    public static boolean allowedForProbe() { return !Request.OPTED_OUT; }
+
+    private static final Set<String> RENDERER_CONFLICTS = Set.of("iris", "oculus", "vulkanmod", "immediatelyfast");
+
+    static String capabilityCheck(boolean safe, boolean client, boolean development, String osName,
+                                  String mcVersion, String sodiumVersion, Collection<String> loadedModIds) {
+        String base = startup(true, safe, client, development);
+        if (!base.isEmpty()) return base;
+        if (osName == null || !(osName.startsWith("Windows 10") || osName.startsWith("Windows 11"))) {
+            return "unqualified OS";
+        }
+        if (!"26.3".equals(mcVersion)) return "unsupported minecraft version " + mcVersion;
+        if (sodiumVersion != null && !sodiumVersion.startsWith("0.9.2+mc26.3")) {
+            return "unsupported sodium version " + sodiumVersion;
+        }
+        if (loadedModIds != null) {
+            for (String id : loadedModIds) {
+                if (RENDERER_CONFLICTS.contains(id)) return "conflicting renderer mod " + id;
+            }
+        }
+        return "";
+    }
 
     private static String inspect() {
-        if (!requested()) return "not requested";
-        if (!"Windows 11".equals(System.getProperty("os.name"))) return "unqualified OS";
-        return clientInventoryReason();
+        if (explicitlyDisabled()) return "disabled by configuration";
+        try {
+            FabricLoader loader = FabricLoader.getInstance();
+            String mcVer = loader.getModContainer("minecraft").map(m -> m.getMetadata().getVersion().getFriendlyString()).orElse("");
+            String sodVer = loader.getModContainer("sodium").map(m -> m.getMetadata().getVersion().getFriendlyString()).orElse(null);
+            var modIds = new ArrayList<String>();
+            for (ModContainer m : loader.getAllMods()) modIds.add(m.getMetadata().getId());
+            return capabilityCheck(Boot.safeMode(), loader.getEnvironmentType() == EnvType.CLIENT,
+                loader.isDevelopmentEnvironment(), System.getProperty("os.name"), mcVer, sodVer, modIds);
+        } catch (RuntimeException | LinkageError failure) {
+            return "storage compatibility unavailable (" + failure.getClass().getSimpleName() + ")";
+        }
     }
 
     private static final class Inventory {

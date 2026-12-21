@@ -22,7 +22,7 @@ public final class StorageCompatibilityTests {
         t.test("exact course and gameplay inventories", () -> {
             var mods = inventory();
             check(mods.size() == 58 && validate(mods.values()).isEmpty(), "course");
-            check("1.3.2-lab.19".equals(mods.get("fclient").version()), "build");
+            check("1.3.2-beta.1-rc.3".equals(mods.get("fclient").version()), "build");
             check("0.165.0+26.3".equals(mods.get("fabric-api").version()), "API");
             mods.remove("coursemeasurement");
             check(validate(mods.values()).isEmpty(), "gameplay");
@@ -102,11 +102,13 @@ public final class StorageCompatibilityTests {
             var lowSys = new HardwareCapabilityProfile.SystemSpec(2, 2L * HardwareCapabilityProfile.GIB, "Windows 11", "amd64");
             var midSys = new HardwareCapabilityProfile.SystemSpec(4, 3L * HardwareCapabilityProfile.GIB, "Linux", "amd64");
 
-            // Tested RTX 5070 + 621.47 stays EXPERIMENTAL (never auto-enabled solely on vendor).
+            // Physically qualified RTX 5070 + 621.47 + Win11 auto-enables (never by vendor alone); other RTX 30/40/50 stay opt-in EXPERIMENTAL.
             var nv5070 = HardwareCapabilityProfile.evaluate("NVIDIA Corporation", "NVIDIA GeForce RTX 5070/PCIe/SSE2", "3.3.0 NVIDIA 621.47", fullGl, hiSys);
             check(nv5070.vendor() == HardwareCapabilityProfile.GpuVendor.NVIDIA && nv5070.gpuClass() == HardwareCapabilityProfile.GpuClass.DISCRETE, "nv5070 class");
             check(nv5070.driver().atLeast(621, 47), "nv5070 driver parse");
-            check(nv5070.decision("nvidia_persistent_storage").tier() == HardwareCapabilityProfile.FeatureTier.EXPERIMENTAL, "nv5070 experimental");
+            check(nv5070.decision("nvidia_persistent_storage").tier() == HardwareCapabilityProfile.FeatureTier.SUPPORTED_AUTO, "nv5070 qualified auto");
+            var nv4070 = HardwareCapabilityProfile.evaluate("NVIDIA Corporation", "NVIDIA GeForce RTX 4070/PCIe/SSE2", "4.6.0 NVIDIA 566.36", fullGl, hiSys);
+            check(nv4070.decision("nvidia_persistent_storage").tier() == HardwareCapabilityProfile.FeatureTier.EXPERIMENTAL, "other rtx opt-in only");
             check(nv5070.decision("cow_light_storage").tier() == HardwareCapabilityProfile.FeatureTier.SUPPORTED_AUTO, "cow auto");
             check(nv5070.recommendedRingSlots(6) == 6, "nv5070 ring slots");
 
@@ -138,10 +140,16 @@ public final class StorageCompatibilityTests {
             check(dx12.gpuClass() == HardwareCapabilityProfile.GpuClass.GL_ON_DX12
                 && dx12.decision("nvidia_persistent_storage").tier() == HardwareCapabilityProfile.FeatureTier.KNOWN_INCOMPATIBLE, "dx12");
 
-            // Low-core parallel worldgen cap protects 2-3 core machines.
+            // Low-core parallel worldgen cap protects 2-4 core machines and caps integrated contention.
             check(HardwareCapabilityProfile.recommendedParallelWorldgenWorkers(2, false) == 1, "2-core cap");
-            check(HardwareCapabilityProfile.recommendedParallelWorldgenWorkers(4, false) == 2, "4-core cap");
-            check(HardwareCapabilityProfile.recommendedParallelWorldgenWorkers(12, false) == 6, "12-core cap");
+            check(HardwareCapabilityProfile.recommendedParallelWorldgenWorkers(4, false) == 1, "4-core cap");
+            check(HardwareCapabilityProfile.recommendedParallelWorldgenWorkers(8, false) == 2, "8-core cap");
+            check(HardwareCapabilityProfile.recommendedParallelWorldgenWorkers(12, false) == 3, "12-core cap");
+            // Capability-based storage check blocks conflicting render backends and non-Windows OSes.
+            check(capabilityCheck(false, true, false, "Windows 11", "26.3", "0.9.2+mc26.3", List.of("fclient", "sodium", "modmenu")).isEmpty(), "benign mod allowed");
+            check(capabilityCheck(false, true, false, "Windows 10", "26.3", "0.9.2+mc26.3", List.of("fclient", "sodium")).isEmpty(), "win10 allowed");
+            check(!capabilityCheck(false, true, false, "Windows 11", "26.3", "0.9.2+mc26.3", List.of("fclient", "sodium", "iris")).isEmpty(), "iris blocked");
+            check(!capabilityCheck(false, true, false, "Linux", "26.3", "0.9.2+mc26.3", List.of("fclient", "sodium")).isEmpty(), "linux blocked");
         });
         t.finish();
     }

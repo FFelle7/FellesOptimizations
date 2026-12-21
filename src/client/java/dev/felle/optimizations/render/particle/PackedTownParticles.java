@@ -280,6 +280,8 @@ public final class PackedTownParticles {
         for (int i = 0; i < n; i++) {
             double px = lx[i], py = ly[i], pz = lz[i];
             if (!frustum.pointInFrustum(px, py, pz)) continue;
+            if (dev.felle.optimizations.culling.ParticleCulling.inFrame()
+                    && dev.felle.optimizations.culling.ParticleCulling.hidden(px, py, pz)) continue;
             TextureAtlasSprite sprite = spr[i];
             if (sprite == null) continue;
             SodiumGpuCompat.markSpriteActive(sprite);
@@ -333,6 +335,8 @@ public final class PackedTownParticles {
         for (int i = 0; i < n && written < maxWrite; i++) {
             double px = lx[i], py = ly[i], pz = lz[i];
             if (!frustum.pointInFrustum(px, py, pz)) continue;
+            if (dev.felle.optimizations.culling.ParticleCulling.inFrame()
+                    && dev.felle.optimizations.culling.ParticleCulling.hidden(px, py, pz)) continue;
             TextureAtlasSprite sprite = spr[i];
             if (sprite == null) continue;
             SodiumGpuCompat.markSpriteActive(sprite);

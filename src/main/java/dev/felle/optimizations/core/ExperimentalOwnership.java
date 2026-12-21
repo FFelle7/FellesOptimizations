@@ -17,7 +17,7 @@ public final class ExperimentalOwnership {
         return blocked(key, loaded, dedicated, Runtime.getRuntime().availableProcessors());
     }
     static String blocked(String key, Predicate<String> loaded, boolean dedicated, int cpuCores) {
-        if (PARALLEL_WORLDGEN.equals(key) && !dedicated && cpuCores <= 3) return "low core count";
+        if (PARALLEL_WORLDGEN.equals(key) && !dedicated && cpuCores <= 4) return "low core count";
         String[] conflicts = switch (key) {
             case BULK_PALETTE_WRITE, SHARED_CHUNK_SECTIONS -> new String[]{"vmp","c2me"};
             case SHARED_CHUNK_LIGHT -> new String[]{"vmp","c2me","scalablelux","starlight"};

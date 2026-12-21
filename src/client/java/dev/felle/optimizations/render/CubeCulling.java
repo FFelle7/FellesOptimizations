@@ -66,6 +66,8 @@ public final class CubeCulling {
         return candidate.intValue() == packed ? candidate : Integer.valueOf(packed);
     }
 
+    public static boolean cullingActive() { return ModelContext.cullBackFaces; }
+
     /** True when the cube draws nothing and can be skipped. */
     public static boolean skipEmpty(ModelPart.Cube cube) {
         if (!ModelContext.skipEmpty) return false;

@@ -19,14 +19,15 @@ public final class DeviceStorage {
     private static final String PERSISTENT = GL_PACKAGE + "GlTransientMemory$PersistentMapping";
     private static final String FALLBACK = GL_PACKAGE + "GlTransientMemory$Fallback";
     private static final boolean REQUESTED = StorageCompatibility.requested();
-    private static final boolean PERMITTED = REQUESTED && StorageCompatibility.permitted();
+    private static final boolean ALLOWED = StorageCompatibility.allowedForProbe();
+    private static final boolean PERMITTED = ALLOWED && StorageCompatibility.permitted();
     private static final RendererPermit RENDERER = new RendererPermit();
     private static int attempts, persistent, fallback, failures;
     private static boolean eligible, selected;
     private static StorageSession session;
     private static String protection = "inactive";
     private static String allocator = "unobserved";
-    private static String reason = !REQUESTED ? "not requested"
+    private static String reason = !ALLOWED ? "disabled by configuration"
             : !PERMITTED ? StorageCompatibility.reason() : "selector not observed";
 
     private DeviceStorage() {}
@@ -81,12 +82,18 @@ public final class DeviceStorage {
 
     // Keep LWJGL linkage off the ordinary startup and diagnostics paths.
     private static final class Context {
-        private static boolean matches() {
-            var caps = org.lwjgl.opengl.GL.getCapabilities();
-            return caps.GL_ARB_buffer_storage && caps.GL_ARB_direct_state_access && caps.GL_ARB_sync
-                    && "NVIDIA Corporation".equals(org.lwjgl.opengl.GL33C.glGetString(org.lwjgl.opengl.GL33C.GL_VENDOR))
-                    && "NVIDIA GeForce RTX 5070/PCIe/SSE2".equals(org.lwjgl.opengl.GL33C.glGetString(org.lwjgl.opengl.GL33C.GL_RENDERER))
-                    && "3.3.0 NVIDIA 621.47".equals(org.lwjgl.opengl.GL33C.glGetString(org.lwjgl.opengl.GL33C.GL_VERSION));
+        private static boolean matches(boolean explicitOptIn) {
+            var profile = HardwareProbe.captureIfAbsent();
+            if (profile == null) return false;
+            var caps = profile.glCaps();
+            if (!caps.arbBufferStorage() || !caps.arbDirectStateAccess() || !caps.arbSync()) return false;
+            if (profile.vendor() != dev.felle.optimizations.core.HardwareCapabilityProfile.GpuVendor.NVIDIA) return false;
+            var tier = profile.decision("nvidia_persistent_storage").tier();
+            if (tier == dev.felle.optimizations.core.HardwareCapabilityProfile.FeatureTier.SUPPORTED_AUTO) {
+                return true; // Explicitly physically qualified GPU+driver+OS
+            }
+            return explicitOptIn
+                && tier == dev.felle.optimizations.core.HardwareCapabilityProfile.FeatureTier.EXPERIMENTAL;
         }
     }
 
@@ -105,8 +112,8 @@ public final class DeviceStorage {
                 reason = StorageCompatibility.reason();
             } else if (!excluded) {
                 reason = "no stock exclusion";
-            } else if (!Context.matches()) {
-                reason = "unsupported driver, renderer or extensions";
+            } else if (!Context.matches(REQUESTED)) {
+                reason = REQUESTED ? "unsupported driver, renderer or extensions" : "opt-in required on this GPU";
             } else if (!sourcesMatch()) {
                 reason = "unexpected renderer source";
             } else if (!guardsApplied()) {
@@ -190,6 +197,7 @@ public final class DeviceStorage {
 
     /** Called only on normal return from GlDevice.close, after the encoder and SDL teardown. */
     public static synchronized void deviceClosed(Object device) {
+        GlStateCache.reset();
         RENDERER.revoke();
         if (session == null) return;
         boolean clean = session.finish(device, failures == 0 && attempts == 1

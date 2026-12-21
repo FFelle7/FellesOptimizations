@@ -48,6 +48,37 @@ public final class MixinGate implements IMixinConfigPlugin {
         if (mixinClassName.contains(".render.storage.")) {
             return StorageCompatibility.permitted();
         }
+        if (mixinClassName.contains(".render.transientmem.")) {
+            if (Boot.safeMode()) return false;
+            if (mixinClassName.endsWith(".GlRenderPassPushBatchMixin")
+                    || mixinClassName.endsWith(".FrontendRenderPassPushBatchMixin")) {
+                return Boolean.parseBoolean(System.getProperty("fellesopt.terrainPushBatch", "true"));
+            }
+            if (mixinClassName.endsWith(".DefaultChunkRendererPushBatchMixin")) {
+                return FabricLoader.getInstance().isModLoaded("sodium")
+                        && Boolean.parseBoolean(System.getProperty("fellesopt.terrainPushBatch", "true"));
+            }
+            if (mixinClassName.endsWith(".RenderSectionManagerTickThrottleMixin")) {
+                return FabricLoader.getInstance().isModLoaded("sodium")
+                        && Boolean.parseBoolean(System.getProperty("fellesopt.sodiumSetupThrottle", "true"));
+            }
+            if (mixinClassName.endsWith(".GlBufferRangeMapMixin")) {
+                return Boolean.parseBoolean(System.getProperty("fellesopt.transientMemoryPool", "true"))
+                        && Boolean.parseBoolean(System.getProperty("fellesopt.mutableRangeMap", "true"));
+            }
+            if (mixinClassName.endsWith(".GlStateCacheMixin")
+                    || mixinClassName.endsWith(".VertexArrayCloseMixin")) {
+                return Boolean.parseBoolean(System.getProperty("fellesopt.glStateCache", "true"));
+            }
+            if (mixinClassName.endsWith(".GuiNodeBoundsMixin")
+                    || mixinClassName.endsWith(".GuiRenderStateMixin")) {
+                return Boolean.parseBoolean(System.getProperty("fellesopt.guiBoundsCache", "true"));
+            }
+            if (mixinClassName.endsWith(".LivingEntityCullBoxMixin")) {
+                return Boolean.parseBoolean(System.getProperty("fellesopt.fastEntityFlags", "true"));
+            }
+            return Boolean.parseBoolean(System.getProperty("fellesopt.transientMemoryPool", "true"));
+        }
         if (mixinClassName.contains(".server.chunkarray.")) {
             return ExperimentalFlags.bulkPaletteWrite() && ExperimentalOwnership.blocked(ExperimentalFlags.BULK_PALETTE_WRITE) == null;
         }
@@ -64,10 +95,17 @@ public final class MixinGate implements IMixinConfigPlugin {
             return ExperimentalFlags.cowLightStorage() && ExperimentalOwnership.blocked(ExperimentalFlags.COW_LIGHT_STORAGE) == null;
         }
         if (mixinClassName.contains(".server.advancement.")) {
-            return !Boot.safeMode() && Boolean.getBoolean("fellesopt.enterBlockMiss")
-                && !FabricLoader.getInstance().isModLoaded("lithium");
+            if (Boot.safeMode() || FabricLoader.getInstance().isModLoaded("lithium")) return false;
+            if (mixinClassName.endsWith(".EnterBlockMixin")) {
+                return Boolean.getBoolean("fellesopt.enterBlockMiss");
+            }
+            return Boolean.parseBoolean(System.getProperty("fellesopt.fastAdvancements", "true"));
         }
         if (mixinClassName.contains(".server.combat.")) {
+            if (mixinClassName.endsWith(".EntitySharedFlagMixin")
+                    || mixinClassName.endsWith(".SynchedEntityDataFlagMixin")) {
+                return !Boot.safeMode() && Boolean.parseBoolean(System.getProperty("fellesopt.fastEntityFlags", "true"));
+            }
             return ExperimentalFlags.fastEnchantmentIter() && ExperimentalOwnership.blocked(ExperimentalFlags.FAST_ENCHANTMENT_ITER) == null;
         }
         if (mixinClassName.contains(".server.collision.")) {
@@ -151,7 +189,7 @@ public final class MixinGate implements IMixinConfigPlugin {
             boolean models = ExperimentalFlags.gpuInstancedModels();
             boolean particles = ExperimentalFlags.gpuInstancedParticles();
             if (mixinClassName.endsWith(".PreparedFeatureAccessor")) {
-                return (items || models) && Boolean.getBoolean("fellesopt.lazyGear");
+                return (items || models) && Boolean.parseBoolean(System.getProperty("fellesopt.lazyGear", "true"));
             }
             if (mixinClassName.endsWith(".FeatureRenderDispatcherGpuScopeMixin")) {
                 return items || models || particles;

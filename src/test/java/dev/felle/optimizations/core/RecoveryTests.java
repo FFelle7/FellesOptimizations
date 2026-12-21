@@ -116,14 +116,14 @@ public final class RecoveryTests {
         });
         t.test("a saved request is independent of its live dependencies and renderer availability", () -> {
             Feature culling = Features.ENTITY_CULLING;
-            Feature holograms = Features.HOLOGRAM_FAST_PATH;
-            check(!culling.active() && !holograms.canEnable(), "missing dependency");
-            check(Boot.tryPersist(holograms, true), "store selection without changing runtime");
-            check(Boot.configured(holograms) && !holograms.active(), "saved but inactive");
-            check(holograms.setRuntimeEnabled(true) && !holograms.active(), "dependency still required");
-            check(culling.setRuntimeEnabled(true) && holograms.canEnable() && holograms.active(), "dependency restored");
-            check(culling.setRuntimeEnabled(false) && !holograms.active(), "dependency removed");
-            check(Boot.tryPersist(holograms, false) && holograms.setRuntimeEnabled(false), "restore switches");
+            Feature dependent = Features.HIDDEN_ENTITY_TICKS;
+            check(!culling.active() && !dependent.canEnable(), "missing dependency");
+            check(Boot.tryPersist(dependent, true), "store selection without changing runtime");
+            check(Boot.configured(dependent) && !dependent.active(), "saved but inactive");
+            check(dependent.setRuntimeEnabled(true) && !dependent.active(), "dependency still required");
+            check(culling.setRuntimeEnabled(true) && dependent.canEnable() && dependent.active(), "dependency restored");
+            check(culling.setRuntimeEnabled(false) && !dependent.active(), "dependency removed");
+            check(Boot.tryPersist(dependent, false) && dependent.setRuntimeEnabled(false), "restore switches");
             Feature optional = Feature.builder("test_adapter", Tier.SAFE).runtimeSwitchable().build();
             optional.boot(false, null, false);
             optional.withCondition(() -> false);
