@@ -235,6 +235,8 @@ public final class FeatureConfig {
 
     /** The configured value, or the reviewed default when the file does not mention the feature. */
     public boolean enabled(Feature feature) {
+        // Quarantine legacy true values until both renderers pass camera parity.
+        if (feature == Features.MODEL_BACKFACE_CULLING) return false;
         Boolean v = values.get(feature.id);
         return v != null ? v : losslessDefault(feature);
     }

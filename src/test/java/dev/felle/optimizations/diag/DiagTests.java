@@ -11,6 +11,14 @@ public final class DiagTests {
     public static void main(String[] args) {
         TestSupport t = new TestSupport("Diagnostics");
 
+        t.test("an old snapshot with quarantined face culling can still be undone", () -> {
+            var undo = new com.google.gson.JsonObject();
+            undo.addProperty("feature.model_backface_culling", "true");
+            undo.addProperty("feature.entity_culling", "true");
+            check(PerformancePreset.restorable(undo, "feature.model_backface_culling").equals("false"),
+                    "Undo asks for a value the configuration always reports as off");
+            check(PerformancePreset.restorable(undo, "feature.entity_culling").equals("true"), "Other switches changed");
+        });
         t.test("saving a storage request changes the next launch without relabeling the running renderer", () -> {
             Map<String,Object> startup = Map.of("requested", false, "selected", false, "rendererLive", false,
                     "allocator", "unobserved", "reason", "not requested");

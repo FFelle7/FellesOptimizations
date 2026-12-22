@@ -87,7 +87,7 @@ public final class Features {
 
     /** Invisible, empty armour stands with a visible name (holograms) submit only their name tag. */
     public static final Feature HOLOGRAM_FAST_PATH = Feature.builder("hologram_fast_path", Tier.SAFE)
-        .description("Invisible, empty armour stands showing a name (holograms) draw only that name, skipping the model work.")
+        .description("Invisible, empty armor stands showing a name (holograms) draw only that name, skipping the model work.")
         .runtimeSwitchable()
         .build();
 
@@ -146,7 +146,7 @@ public final class Features {
 
     /** Cube faces that face away from the camera, on cubes whose texture is fully opaque, are not built (Sodium). VISUAL: see the pixel test. */
     public static final Feature MODEL_BACKFACE_CULLING = Feature.builder("model_backface_culling", Tier.VISUAL)
-        .description("Skips the far faces of fully opaque model cubes (player bodies, opaque armour). Measured: may change single pixels along model edges, where vanilla's far faces win depth ties.")
+        .description("Skips the far faces of fully opaque model cubes (player bodies, opaque armor). Measured: may change single pixels along model edges, where vanilla's far faces win depth ties.")
         .mixins("render.cubeface")
         .requires(MODEL_CONTEXT)
         .runtimeSwitchable()

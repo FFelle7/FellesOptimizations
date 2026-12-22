@@ -160,7 +160,7 @@ public final class SodiumOptionsPage implements ConfigEntryPoint {
         return switch (tier) {
             case SAFE -> "Safe (looks exactly like vanilla)";
             case VISUAL -> "Visual (changes the look slightly)";
-            case AGGRESSIVE -> "Aggressive (changes behaviour)";
+            case AGGRESSIVE -> "Aggressive (changes behavior)";
         };
     }
 

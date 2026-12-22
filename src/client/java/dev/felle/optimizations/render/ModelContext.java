@@ -22,7 +22,7 @@ public final class ModelContext {
 
     public static void begin(ModelFeatureRenderer.Submit<?> submit) {
         skipEmpty = cullBackFaces = false;
-        boolean empty = Features.EMPTY_CUBE_SKIP.active(), backFaces = Features.MODEL_BACKFACE_CULLING.active();
+        boolean empty = Features.EMPTY_CUBE_SKIP.active(), backFaces = false;
         if (!empty && !backFaces) return;
         try {
             if (submit.uvMapping() != null || submit.sheetedDecalPose() != null) return;
@@ -44,6 +44,7 @@ public final class ModelContext {
     }
 
     public static void end() {
+        CubeCulling.faceMask = CubeCulling.ALL_FACES;
         skipEmpty = cullBackFaces = false;
         map = TextureOpacity.UNKNOWN;
     }

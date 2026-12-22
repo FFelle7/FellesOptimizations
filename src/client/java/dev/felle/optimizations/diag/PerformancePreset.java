@@ -131,7 +131,7 @@ public final class PerformancePreset {
             boolean available = feature.gateOpen() && feature.failure() == null
                 && feature != Features.MAP_COLOR_UPDATES && feature != Features.IDLE_FURNACE;
             // Keep blocked features unchanged on Optimize, but still allow Undo to restore their saved configuration.
-            entries.add(entry("feature." + feature.id, available || feature.runtimeEnabled(), () -> Boot.configured(feature), on -> {
+            entries.add(entry("feature." + feature.id, feature != Features.MODEL_BACKFACE_CULLING && (available || feature.runtimeEnabled()), () -> Boot.configured(feature), on -> {
                 if (Boot.tryPersist(feature, on)) feature.setRuntimeEnabled(on);
             }, Boolean::valueOf));
         }
@@ -164,7 +164,7 @@ public final class PerformancePreset {
             if (profile != Profile.LOSSLESS && isSampledOcclusion(feature.id)) target = true;
             if (profile == Profile.COMPETITIVE && feature.tier == Tier.VISUAL) {
                 target = switch (feature.id) {
-                    case "dropped_item_lod", "distant_item_detail", "model_backface_culling" -> true;
+                    case "dropped_item_lod", "distant_item_detail" -> true;
                     default -> false;
                 };
             }
@@ -337,11 +337,11 @@ public final class PerformancePreset {
             validateKnown(undo, restored);
             if (undo.has("graphicsPreset")) Minecraft.getInstance().options.graphicsPreset().set(GraphicsPreset.valueOf(undo.get("graphicsPreset").getAsString()));
             for (Entry e : restored) {
-                if (undo.has(e.key()) && !e.current().get().equals(undo.get(e.key()).getAsString())) e.setter().accept(undo.get(e.key()).getAsString());
+                if (undo.has(e.key()) && !e.current().get().equals(restorable(undo, e.key()))) e.setter().accept(restorable(undo, e.key()));
             }
             flush(oldMipmaps);
             for (Entry e : restored) {
-                if (undo.has(e.key()) && !e.current().get().equals(undo.get(e.key()).getAsString()))
+                if (undo.has(e.key()) && !e.current().get().equals(restorable(undo, e.key())))
                     throw new IllegalStateException("Could not verify " + e.key());
             }
             if (!Boot.settingsWritable() || !undo.equals(readUndo())) throw new java.io.IOException("Settings changed while restoring");
@@ -351,6 +351,11 @@ public final class PerformancePreset {
             FellesOptimizationsClient.LOG.warn("FellesOptimizations: could not undo optimization", ex);
             return List.of("Could not fully restore settings; the undo snapshot has been kept: " + ex.getMessage());
         }
+    }
+
+    /** Model face culling stays off even when an old snapshot had it on; demanding it back would block Undo forever. */
+    static String restorable(JsonObject undo, String key) {
+        return key.equals("feature." + Features.MODEL_BACKFACE_CULLING.id) ? "false" : undo.get(key).getAsString();
     }
 
     /** Recover covered options from the old Optimize snapshot when the applied value is still identifiable. */
