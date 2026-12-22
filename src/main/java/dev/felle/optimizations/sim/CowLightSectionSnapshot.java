@@ -213,6 +213,20 @@ public final class CowLightSectionSnapshot {
             return size() == 0;
         }
 
+        @Override public DataLayer getOrDefault(long k, DataLayer fallback) {
+            DataLayer value = get(k);
+            return value == null ? fallback : value;
+        }
+
+        // The inherited backing table is intentionally empty. Bulk reads need one stable snapshot.
+        @Override public boolean containsValue(Object value) {
+            return clone().containsValue(value);
+        }
+
+        @Override public int hashCode() {
+            return clone().hashCode();
+        }
+
         @Override public Long2ObjectOpenHashMap<DataLayer> clone() {
             CowLightSectionSnapshot s = snap();
             return s != null ? s.toLayerMap() : new Long2ObjectOpenHashMap<>();
@@ -266,6 +280,19 @@ public final class CowLightSectionSnapshot {
 
         @Override public boolean isEmpty() {
             return size() == 0;
+        }
+
+        @Override public int getOrDefault(long k, int fallback) {
+            CowLightSectionSnapshot s = snap();
+            return s != null && s.hasTopSection(k) ? s.getTopSectionY(k) : fallback;
+        }
+
+        @Override public boolean containsValue(int value) {
+            return clone().containsValue(value);
+        }
+
+        @Override public int hashCode() {
+            return clone().hashCode();
         }
 
         @Override public Long2IntOpenHashMap clone() {
