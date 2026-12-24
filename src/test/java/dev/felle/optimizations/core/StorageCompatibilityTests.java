@@ -21,7 +21,8 @@ public final class StorageCompatibilityTests {
         });
         t.test("exact course and gameplay inventories", () -> {
             var mods = inventory();
-            check(mods.size() == 58 && validate(mods.values()).isEmpty(), "course");
+            // FClient no longer nests the four Meteor libraries.
+            check(mods.size() == (TestSupport.FCLIENT ? 54 : 58) && validate(mods.values()).isEmpty(), "course");
             check("1.3.2-beta.1-rc.3".equals(mods.get("fclient").version()), "build");
             check("0.165.0+26.3".equals(mods.get("fabric-api").version()), "API");
             mods.remove("coursemeasurement");

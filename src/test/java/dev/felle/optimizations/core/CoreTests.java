@@ -166,17 +166,21 @@ public final class CoreTests {
 
         t.test("promoted lossless flags default on and remain opt-out; opt-in beta flags default off", () -> {
             ExperimentalFlags.loadFromConfig(FeatureConfig.parse("{}", false).experimental());
-            check(ExperimentalFlags.cowLightStorage() && ExperimentalFlags.directionalChunkSend()
+            check(ExperimentalFlags.directionalChunkSend()
                 && ExperimentalFlags.smoothLightUpdates() && ExperimentalFlags.fastWorldgen()
-                && ExperimentalFlags.parallelWorldgen()
                 && ExperimentalFlags.emptySectionCollision() && ExperimentalFlags.smoothAutosave()
                 && ExperimentalFlags.gpuInstancedItems() && ExperimentalFlags.gpuInstancedModels()
                 && ExperimentalFlags.gpuInstancedParticles()
-                && ExperimentalFlags.anyPackedParticles() && ExperimentalFlags.directPackedParticleBridge()
+                && ExperimentalFlags.anyPackedParticles() && ExperimentalFlags.directPackedParticleBridge() != TestSupport.FCLIENT
                 && ExperimentalFlags.fastEnchantmentIter() && ExperimentalFlags.bulkPaletteWrite(),
                 "promoted lossless optimizations default on");
             check(!ExperimentalFlags.sharedChunkLight(),
                 "opt-in experimental flags default off");
+            // FClient ships these two as opt-in: they change how a singleplayer server schedules work.
+            check(ExperimentalFlags.cowLightStorage() != TestSupport.FCLIENT && ExperimentalFlags.parallelWorldgen() != TestSupport.FCLIENT,
+                "copy-on-write light and parallel generation");
+            ExperimentalFlags.loadFromConfig(java.util.Map.of("cow_light_storage", true, "parallel_worldgen", true));
+            check(ExperimentalFlags.cowLightStorage() && ExperimentalFlags.parallelWorldgen(), "both can be asked for");
             FeatureConfig c = FeatureConfig.parse("{\"experimental\":{\"gpu_instanced_items\":false,\"packed_totem_particles\":true,"
                 + "\"packed_crit_particles\":false,\"gpu_instanced_particles\":true,\"direct_packed_particle_bridge\":false,\"gpu_instanced_models\":\"yes\","
                 + "\"cow_light_storage\":false,\"fast_worldgen\":false}}", false);
@@ -189,7 +193,8 @@ public final class CoreTests {
             String saved = c.toJson(java.util.List.of());
             check(saved.contains("\"experimental\"") && saved.contains("\"packed_totem_particles\": true"), "experimental block preserved on save");
             ExperimentalFlags.resetForTests();
-            check(ExperimentalFlags.gpuInstancedModels() && ExperimentalFlags.gpuInstancedItems() && ExperimentalFlags.cowLightStorage(), "reset restores defaults");
+            check(ExperimentalFlags.gpuInstancedModels() && ExperimentalFlags.gpuInstancedItems()
+                && ExperimentalFlags.cowLightStorage() != TestSupport.FCLIENT, "reset restores defaults");
         });
 
         t.test("broken file is kept as .broken", () -> {

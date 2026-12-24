@@ -246,6 +246,7 @@ tasks.named('test') { enabled = false }
     hysteresisTest: 'dev.felle.optimizations.visibility.HysteresisTests',
     visibilityConsumerTest: 'dev.felle.optimizations.visibility.VisibilityConsumerTests',
     diagnosticsTest: 'dev.felle.optimizations.diag.DiagTests',
+    autoBenchTest: 'dev.felle.optimizations.diag.AutoBenchTests',
     gameplayCaptureTest: 'dev.felle.optimizations.diag.GameplayCaptureTests',
     cullingLogicTest: 'dev.felle.optimizations.culling.CullingLogicTests',
     simTest: 'dev.felle.optimizations.sim.SimTests',

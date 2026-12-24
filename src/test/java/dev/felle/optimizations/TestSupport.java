@@ -5,6 +5,9 @@ import java.util.List;
 
 /** Minimal dependency-free test harness: named cases, a pass/fail summary, non-zero exit on failure. */
 public final class TestSupport {
+    /** Whether these tests run against FClient, whose build changes some defaults, or against this project alone. */
+    public static final boolean FCLIENT = TestSupport.class.getResource("/dev/felle/visuals/ui/FClient.class") != null;
+
     private final String suite;
     private final List<String> failures = new ArrayList<>();
     private int passed;

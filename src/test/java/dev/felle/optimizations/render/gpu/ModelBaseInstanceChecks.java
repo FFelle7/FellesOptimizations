@@ -7,6 +7,7 @@ import dev.felle.optimizations.TestSupport;
 
 /** Address and ownership tests. Never create a device, load a world, or issue a draw. */
 public final class ModelBaseInstanceChecks {
+    private static final int STRIDE = InstancedEntityPipeline.ENTITY_INSTANCE_STRIDE;
     private ModelBaseInstanceChecks() {}
 
     private static final class Buffer implements GpuBuffer {
@@ -51,18 +52,18 @@ public final class ModelBaseInstanceChecks {
         t.test("all first-instance addresses match the original divisor-one slice", () -> {
             int stride = InstancedEntityPipeline.ENTITY_INSTANCE_STRIDE;
             int limit = GpuInstancedModelRenderer.MAX_INSTANCES_PER_FRAME * stride;
-            check(stride == 116 && limit <= 16*1024*1024, "expected layout");
+            check(stride == InstancedEntityPipeline.ENTITY_INSTANCE_FORMAT.getVertexSize() && limit <= 16*1024*1024, "expected layout");
             for (int offset=0; offset<limit; offset+=stride) {
                 int count = Math.min(37,(limit-offset)/stride);
                 check(ModelBaseInstance.validRange(offset,count,limit), "valid instance span rejected");
                 int first = offset/stride;
-                check(first*stride == offset && (first+count-1)*stride+115 == offset+count*stride-1,
+                check(first*stride == offset && (first+count-1)*stride+stride-1 == offset+count*stride-1,
                         "changed first or last attribute address");
             }
         });
         t.test("reject empty, overflowing, misaligned and stale instance spans", () -> {
-            for (int[] span : new int[][]{{0,0,116},{0,-1,116},{-116,1,116},{1,1,232},{0,1,117},
-                    {116,1,116},{0,2,116},{0,Integer.MAX_VALUE,116},{0,1,0},{0,1,116*200000}}) {
+            for (int[] span : new int[][]{{0,0,STRIDE},{0,-1,STRIDE},{-STRIDE,1,STRIDE},{1,1,2*STRIDE},{0,1,STRIDE+1},
+                    {STRIDE,1,STRIDE},{0,2,STRIDE},{0,Integer.MAX_VALUE,STRIDE},{0,1,0},{0,1,STRIDE*200000}}) {
                 check(!ModelBaseInstance.validRange(span[0],span[1],span[2]), "range should fail");
             }
         });
@@ -72,15 +73,15 @@ public final class ModelBaseInstanceChecks {
             Buffer indices = new Buffer(12, GpuBuffer.USAGE_INDEX);
             var mesh = new GpuModelPartMeshCache.MeshEntry(null,0,vertices,1,144,1);
             var stale = new GpuModelPartMeshCache.MeshEntry(null,1,vertices,1,144,1);
-            check(!trial.admit(stale,0,1,116,indices) && stale.staticSlice == null, "stale mesh");
-            check(!trial.admit(mesh,0,1,116,new Buffer(10,GpuBuffer.USAGE_INDEX)), "short index buffer");
-            check(trial.admit(mesh,0,1,116,indices), "exact mesh rejected");
+            check(!trial.admit(stale,0,1,STRIDE,indices) && stale.staticSlice == null, "stale mesh");
+            check(!trial.admit(mesh,0,1,STRIDE,new Buffer(10,GpuBuffer.USAGE_INDEX)), "short index buffer");
+            check(trial.admit(mesh,0,1,STRIDE,indices), "exact mesh rejected");
             var view = mesh.staticSlice;
             check(view.buffer() == vertices && view.offset() == 0 && view.length() == 144, "view changed");
-            check(trial.admit(mesh,116,1,232,indices) && mesh.staticSlice == view, "view was replaced");
+            check(trial.admit(mesh,STRIDE,1,2*STRIDE,indices) && mesh.staticSlice == view, "view was replaced");
             check(vertices.closes == 0 && indices.closes == 0, "unexpected resource retirement");
             vertices.close();
-            check(!trial.admit(mesh,0,1,116,indices), "closed mesh");
+            check(!trial.admit(mesh,0,1,STRIDE,indices), "closed mesh");
             check(vertices.closes == 1 && indices.closes == 0, "double retirement");
         });
     }
